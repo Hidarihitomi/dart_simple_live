@@ -14,7 +14,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/widgets/coui/coui_theme.dart';
+import 'package:simple_live_app/widgets/coui/coui_toast.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/event_bus.dart';
 import 'package:simple_live_app/app/log.dart';
@@ -45,6 +46,7 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:window_manager/window_manager.dart';
 
 void main(List<String> arguments) async {
+  WidgetsFlutterBinding.ensureInitialized();
   final action = arguments.isEmpty ? null : arguments.first.toLowerCase();
   var path = (await getApplicationSupportDirectory()).path;
   if (!Platform.isAndroid && !Platform.isIOS) {
@@ -56,12 +58,11 @@ void main(List<String> arguments) async {
       printHelp();
       return;
     } else if (action != null) {
-      print("未知指令: $action");
+      stderr.writeln("未知指令: $action");
       printHelp();
       return;
     }
   }
-  WidgetsFlutterBinding.ensureInitialized();
   // init-queue:
   // window(first)->migration->media_kit->Hive->services->start
   // window(second)->open
@@ -81,15 +82,17 @@ void main(List<String> arguments) async {
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.dark,
     systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarContrastEnforced: false,
   );
   SystemChrome.setSystemUIOverlayStyle(systemUiOverlayStyle);
   runApp(const MyApp());
 }
 
 void printHelp() {
-  print("-p ：便携版启动");
-  print("--portable：便携版启动");
-  print("-h：帮助");
+  stdout.writeln("-p ：便携版启动");
+  stdout.writeln("--portable：便携版启动");
+  stdout.writeln("-h：帮助");
 }
 
 Future initWindow() async {
@@ -122,7 +125,7 @@ Future initServices() async {
   // platformService need migrate
   await MigrationService.migrateDataByVersion();
 
-  await Get.put(PlatformService()).onInit();
+  await Get.put(PlatformService()).ready;
 
   Get.put(SyncService());
 
@@ -175,31 +178,27 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    bool isDynamicColor = AppStyleSettingController.instance.isDynamic.value;
-    Color styleColor = Color(AppStyleSettingController.instance.styleColor.value);
-    return DynamicColorBuilder(builder: ((ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
-      ColorScheme? lightColorScheme;
-      ColorScheme? darkColorScheme;
-      if (lightDynamic != null && darkDynamic != null && isDynamicColor) {
-        lightColorScheme = lightDynamic;
-        darkColorScheme = darkDynamic;
-      } else {
-        lightColorScheme = ColorScheme.fromSeed(
-          seedColor: styleColor,
-          brightness: Brightness.light,
-        );
-        darkColorScheme = ColorScheme.fromSeed(seedColor: styleColor, brightness: Brightness.dark);
-      }
-      return Obx(
-        () => GetMaterialApp(
+    final style = AppStyleSettingController.instance;
+    return DynamicColorBuilder(builder: (lightDynamic, darkDynamic) {
+      return Obx(() {
+        final useDynamic = style.isDynamic.value && lightDynamic != null && darkDynamic != null;
+        final seed = Color(style.styleColor.value);
+        final font = style.curFontName.value;
+        return GetMaterialApp(
           title: "Slive",
-          theme: AppStyle.light(
-            fontFamily: AppStyleSettingController.instance.curFontName.value,
-          ).copyWith(colorScheme: lightColorScheme),
-          darkTheme: AppStyle.darkTheme(
-            fontFamily: AppStyleSettingController.instance.curFontName.value,
-          ).copyWith(colorScheme: darkColorScheme),
-          themeMode: ThemeMode.values[Get.find<AppSettingsController>().themeMode.value],
+          theme: CouiTheme.build(
+            brightness: Brightness.light,
+            seed: seed,
+            fontFamily: font,
+            dynamicColors: useDynamic ? lightDynamic : null,
+          ),
+          darkTheme: CouiTheme.build(
+            brightness: Brightness.dark,
+            seed: seed,
+            fontFamily: font,
+            dynamicColors: useDynamic ? darkDynamic : null,
+          ),
+          themeMode: ThemeMode.values[style.themeMode.value],
           initialRoute: RoutePath.kIndex,
           getPages: AppPages.routes,
           //国际化
@@ -213,78 +212,81 @@ class MyApp extends StatelessWidget {
           //debugShowCheckedModeBanner: false,
           navigatorObservers: [FlutterSmartDialog.observer, if (Platform.isAndroid) AppAnalyticsObserver.observer],
           builder: FlutterSmartDialog.init(
-            loadingBuilder: ((msg) => const AppLoaddingWidget()),
-            //字体大小不跟随系统变化
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.0)),
-              child: Stack(
-                children: [
-                  //侧键返回
-                  RawGestureDetector(
-                    excludeFromSemantics: true,
-                    gestures: <Type, GestureRecognizerFactory>{
-                      FourthButtonTapGestureRecognizer:
-                          GestureRecognizerFactoryWithHandlers<FourthButtonTapGestureRecognizer>(
-                        () => FourthButtonTapGestureRecognizer(),
-                        (FourthButtonTapGestureRecognizer instance) {
-                          instance.onTapDown = (TapDownDetails details) async {
-                            //如果处于全屏状态，退出全屏
+            loadingBuilder: (msg) => AppLoaddingWidget(message: msg),
+            toastBuilder: CouiToast.new,
+            builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+              value: Theme.of(context).appBarTheme.systemOverlayStyle ?? SystemUiOverlayStyle.dark,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.3,
+                child: Stack(
+                  children: [
+                    //侧键返回
+                    RawGestureDetector(
+                      excludeFromSemantics: true,
+                      gestures: <Type, GestureRecognizerFactory>{
+                        FourthButtonTapGestureRecognizer:
+                            GestureRecognizerFactoryWithHandlers<FourthButtonTapGestureRecognizer>(
+                          () => FourthButtonTapGestureRecognizer(),
+                          (FourthButtonTapGestureRecognizer instance) {
+                            instance.onTapDown = (TapDownDetails details) async {
+                              //如果处于全屏状态，退出全屏
+                              if (!Platform.isAndroid && !Platform.isIOS) {
+                                if (await windowManager.isFullScreen()) {
+                                  await windowManager.setFullScreen(false);
+                                  return;
+                                }
+                              }
+                              Get.back();
+                            };
+                          },
+                        ),
+                      },
+                      child: KeyboardListener(
+                        focusNode: FocusNode(),
+                        onKeyEvent: (KeyEvent event) async {
+                          if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+                            // ESC退出全屏
+                            // 如果处于全屏状态，退出全屏
                             if (!Platform.isAndroid && !Platform.isIOS) {
                               if (await windowManager.isFullScreen()) {
                                 await windowManager.setFullScreen(false);
+                                EventBus.instance.emit(EventBus.kEscapePressed, 0);
                                 return;
                               }
                             }
-                            Get.back();
-                          };
-                        },
-                      ),
-                    },
-                    child: KeyboardListener(
-                      focusNode: FocusNode(),
-                      onKeyEvent: (KeyEvent event) async {
-                        if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
-                          // ESC退出全屏
-                          // 如果处于全屏状态，退出全屏
-                          if (!Platform.isAndroid && !Platform.isIOS) {
-                            if (await windowManager.isFullScreen()) {
-                              await windowManager.setFullScreen(false);
-                              EventBus.instance.emit(EventBus.kEscapePressed, 0);
-                              return;
-                            }
                           }
-                        }
-                      },
-                      child: child!,
+                        },
+                        child: child!,
+                      ),
                     ),
-                  ),
 
-                  //查看DEBUG日志按钮
-                  //只在Debug、Profile模式显示
-                  Visibility(
-                    visible: !kReleaseMode,
-                    child: Positioned(
-                      right: 12,
-                      bottom: 100 + context.mediaQueryViewPadding.bottom,
-                      child: Opacity(
-                        opacity: 0.4,
-                        child: ElevatedButton(
-                          child: const Text("DEBUG LOG"),
-                          onPressed: () {
-                            Get.bottomSheet(
-                              const DebugLogPage(),
-                            );
-                          },
+                    //查看DEBUG日志按钮
+                    //只在Debug、Profile模式显示
+                    Visibility(
+                      visible: !kReleaseMode,
+                      child: Positioned(
+                        right: 12,
+                        bottom: 100 + context.mediaQueryViewPadding.bottom,
+                        child: Opacity(
+                          opacity: 0.4,
+                          child: ElevatedButton(
+                            child: const Text("DEBUG LOG"),
+                            onPressed: () {
+                              Get.bottomSheet(
+                                const DebugLogPage(),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      );
-    }));
+        );
+      });
+    });
   }
 }

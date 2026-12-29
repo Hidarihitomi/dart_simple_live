@@ -11,9 +11,10 @@ import 'db_service.dart';
 
 class HistoryService extends GetxService {
   static HistoryService get instance => Get.find<HistoryService>();
-  final Stopwatch _stopwatch = Stopwatch();
-  var _elapsed = Duration.zero;
-  Duration _oldWatchedDuration = Duration.zero;
+  HistoryService({Stopwatch? stopwatch}) : _stopwatch = stopwatch ?? Stopwatch();
+
+  final Stopwatch _stopwatch;
+  int _savedSeconds = 0;
   History? curLiveRoomHistory;
 
   //两分钟自动保存一次，防止用户直接关闭app，丢失数据
@@ -22,60 +23,52 @@ class HistoryService extends GetxService {
 
   // 开始计时
   void start(History history) {
-    _loadHistory(history);
+    // 刷新当前直播间时复用计时器，避免启动多个周期保存任务。
+    if (curLiveRoomHistory?.id == history.id) return;
+    if (curLiveRoomHistory != null) stop();
+    curLiveRoomHistory = DBService.instance.getHistory(history.id);
+    if (curLiveRoomHistory == null) {
+      curLiveRoomHistory = history;
+      DBService.instance.addOrUpdateHistory(history);
+    }
     _stopwatch.start();
     _timer = Timer.periodic(_saveInterval, (timer) {
       _updateHistory();
     });
   }
 
-  // reset
+  // 新房间首次观看时等详情加载完成后再由 start 创建记录。
   void reset(String roomId) {
-    _updateHistory();
-    _stopwatch.reset();
-    History? history = DBService.instance.getHistory(roomId);
-    if (history != null) {
-      _loadHistory(history);
-    }
+    stop();
+    final history = DBService.instance.getHistory(roomId);
+    if (history != null) start(history);
   }
 
-  // 停止计时
   void stop() {
-    _stopwatch.stop();
-    _updateHistory();
-    _stopwatch.reset();
-    _elapsed = Duration.zero;
-    // 取消定时器
     _timer?.cancel();
     _timer = null;
+    _stopwatch.stop();
+    _updateHistory();
+    Log.i("本次观看时长：${_stopwatch.elapsed}");
+    _stopwatch.reset();
+    _savedSeconds = 0;
     curLiveRoomHistory = null;
-    Log.i("本次观看时长：$_elapsed");
   }
 
-  void _loadHistory(History history) {
-    curLiveRoomHistory = DBService.instance.getHistory(history.id);
-    // 首次观看则创建
-    if (curLiveRoomHistory == null) {
-      curLiveRoomHistory = history;
-      DBService.instance.addOrUpdateHistory(history);
-    }
-    _oldWatchedDuration = curLiveRoomHistory!.duration;
-  }
-
-  // updateHistory
   void _updateHistory() {
-    if (curLiveRoomHistory == null) {
-      return;
+    final history = curLiveRoomHistory;
+    if (history == null) return;
+    // 每次只累加尚未保存的整秒。保留秒表的小数部分，避免周期保存时丢失时间。
+    final seconds = _stopwatch.elapsed.inSeconds;
+    final increment = seconds - _savedSeconds;
+    _savedSeconds = seconds;
+    history.watchDuration = (history.duration + Duration(seconds: increment)).toHMSString();
+    history.syncDuration += increment;
+    history.updateTime = DateTime.now();
+    DBService.instance.addOrUpdateHistory(history);
+    if (increment > 0) {
+      EventBus.instance.emit(Constant.kUpdateFollow, (room: history.id, seconds: increment));
     }
-    // 累加到当前历史记录
-    _elapsed = _stopwatch.elapsed;
-    Duration curTime = _oldWatchedDuration + _elapsed;
-    Log.i("已观看时间：${_oldWatchedDuration.toHMSString()}_增加时间：${_elapsed.toHMSString()}");
-    curLiveRoomHistory?.watchDuration = curTime.toHMSString();
-    curLiveRoomHistory?.syncDuration += _elapsed.inSeconds;
-    curLiveRoomHistory?.updateTime = DateTime.now();
-    DBService.instance.addOrUpdateHistory(curLiveRoomHistory!);
-    EventBus.instance.emit(Constant.kUpdateFollow, curLiveRoomHistory);
   }
 
   // 获取历史记录中存储的累计观看时长

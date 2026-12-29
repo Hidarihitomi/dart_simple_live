@@ -1,20 +1,37 @@
 import 'package:flutter/widgets.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
+import 'package:simple_live_app/app/utils.dart';
 
 class DanmuShieldController extends BaseController {
   final TextEditingController textEditingController = TextEditingController();
   final AppSettingsController settingsController = Get.find<AppSettingsController>();
+  final inputError = RxnString();
+
   void add() {
-    if (textEditingController.text.isEmpty) {
-      SmartDialog.showToast("请输入关键词");
+    final keyword = textEditingController.text.trim();
+    if (keyword.isEmpty) {
+      inputError.value = '请输入关键词';
       return;
     }
+    if (Utils.isRegexFormat(keyword)) {
+      try {
+        RegExp(Utils.removeRegexFormat(keyword));
+      } on FormatException {
+        inputError.value = '正则表达式格式不正确';
+        return;
+      }
+    }
+    inputError.value = null;
+    settingsController.addShieldList(keyword);
+    textEditingController.clear();
+  }
 
-    settingsController.addShieldList(textEditingController.text.trim());
-    textEditingController.text = "";
+  @override
+  void onClose() {
+    textEditingController.dispose();
+    super.onClose();
   }
 
   void remove(String item) {

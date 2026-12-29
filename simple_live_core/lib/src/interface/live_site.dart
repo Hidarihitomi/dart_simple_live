@@ -97,6 +97,12 @@ class LiveSite {
   void setSiteAttrs(String data){
   }
 
+  /// 只移除这个站点的账号状态，不影响其播放偏好。
+  void clearAccount() {}
+
+  /// 释放尚未完成的本次扫码，不影响已登录的账号。
+  void cancelQRCode() {}
+
   /// 获取登录二维码
   Future<QRCode> getQRCode() {
     return Future.value(QRCode(key: '', url: ''));

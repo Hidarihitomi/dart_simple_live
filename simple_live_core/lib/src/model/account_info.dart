@@ -49,14 +49,7 @@
   }
 
   @override
-  String toString() {
-    return 'AccountInfo('
-        'name: $name, '
-        'avatar: $avatar, '
-        'uid: $uid, '
-        'credential: $credential'
-        ')';
-  }
+  String toString() => 'AccountInfo(isValid: $isValid)';
 
   @override
   bool operator ==(Object other) {

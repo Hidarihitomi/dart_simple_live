@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class LiveRoomDetail {
   /// 房间ID
   final String roomId;
@@ -97,21 +95,5 @@ class LiveRoomDetail {
   }
 
   @override
-  String toString() {
-    return json.encode({
-      "roomId": roomId,
-      "title": title,
-      "cover": cover,
-      "userName": userName,
-      "userAvatar": userAvatar,
-      "online": online,
-      "introduction": introduction,
-      "notice": notice,
-      "status": status,
-      "data": data,
-      "danmakuData": danmakuData.toString(),
-      "url": url,
-      "isRecord": isRecord,
-    });
-  }
+  String toString() => 'LiveRoomDetail(room: $roomId, live: $status)';
 }

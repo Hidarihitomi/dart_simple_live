@@ -1,38 +1,14 @@
-import 'package:material_ui/material_ui.dart';
-import 'package:simple_live_app/app/app_style.dart';
-import 'package:lottie/lottie.dart';
+import 'package:flutter/widgets.dart';
+import 'package:simple_live_app/widgets/status/app_status_view.dart';
 
 class AppEmptyWidget extends StatelessWidget {
-  final Function()? onRefresh;
+  final VoidCallback? onRefresh;
   const AppEmptyWidget({this.onRefresh, super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: GestureDetector(
-        onTap: () {
-          onRefresh?.call();
-        },
-        child: Padding(
-          padding: AppStyle.edgeInsetsA12,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              LottieBuilder.asset(
-                'assets/lotties/empty.json',
-                width: 200,
-                height: 200,
-                repeat: false,
-              ),
-              const Text(
-                "这里什么都没有",
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => AppStatusView(
+        asset: 'assets/lotties/empty.json',
+        message: '暂无内容',
+        onRefresh: onRefresh,
+      );
 }

@@ -1,8 +1,9 @@
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
+import 'package:simple_live_app/app/controller/live_list_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 
-class SearchListController extends BasePageController {
+class SearchListController extends LiveListController {
   String keyword = "";
 
   /// 搜索模式，0=直播间，1=主播
@@ -21,22 +22,22 @@ class SearchListController extends BasePageController {
   }
 
   @override
-  Future<List> getData(int page, int pageSize) async {
+  Future<PageData> getData(int page, int pageSize) async {
     if (keyword.isEmpty) {
-      return [];
+      return const PageData([]);
     }
     if (searchMode.value == 1) {
       // 搜索主播
       var result = await site.liveSite.searchAnchors(keyword, page: page);
-      return result.items;
+      return PageData(result.items, hasMore: result.hasMore);
     }
     var result = await site.liveSite.searchRooms(keyword, page: page);
 
-    return result.items;
+    return PageData(result.items, hasMore: result.hasMore);
   }
 
   void clear() {
-    pageEmpty.value = false;
-    list.clear();
+    keyword = '';
+    resetPages();
   }
 }

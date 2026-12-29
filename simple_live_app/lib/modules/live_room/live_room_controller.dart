@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart' show DioException, DioExceptionType;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -18,16 +19,23 @@ import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/app/utils/sandbox.dart';
+import 'package:simple_live_app/models/db/account.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_block.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/danmaku/danmaku_emoticon.dart';
+import 'package:simple_live_app/modules/live_room/player/playback_recovery.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_option_list.dart';
+import 'package:simple_live_app/modules/live_room/player/room_aspect_ratio_input.dart';
+import 'package:simple_live_app/modules/live_room/room_block_input.dart';
+import 'package:simple_live_app/modules/settings/auto_exit_settings_page.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_block_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/services/history_service.dart';
+import 'package:simple_live_app/services/platform_service.dart';
 import 'package:simple_live_app/rust/api/danmaku_mask.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
@@ -36,6 +44,8 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+
+enum _PlaybackStep { idle, selecting, recovering, opening }
 
 class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   StreamSubscription<dynamic>? subscription;
@@ -99,6 +109,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   var currentLineIndex = -1;
   var currentLineInfo = "".obs;
 
+  int _roomRequest = 0;
+  int _playRequest = 0;
+  int _menuVersion = 0;
+  int get menuVersion => _menuVersion;
+  _PlaybackStep _step = _PlaybackStep.idle;
+  PlaybackFailure? _openFailure;
+  StreamSubscription<Duration>? _positionSubscription;
+  Timer? _retry;
+  Completer<void>? _retryWaiter;
+  PlaybackRecovery _recovery = PlaybackRecovery();
+  Worker? _accountWorker;
+  Account? _activeAccount;
+
   /// 退出倒计时
   var countdown = 60.obs;
 
@@ -122,11 +145,39 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 直播间加载失败
   var loadError = false.obs;
-  Error? error;
+  Object? error;
+  StackTrace? _roomErrorStack;
+
+  // 只展示可用于排查的错误原因，避免把请求地址和响应正文放进剪贴板。
+  String get roomLoadMessage {
+    final cause = error;
+    if (cause is DioException) {
+      final code = cause.response?.statusCode;
+      if (code == 429) return '请求过于频繁，请稍后再试';
+      if (code != null) return CoreError('', statusCode: code).toString();
+      if (cause.type == DioExceptionType.connectionTimeout ||
+          cause.type == DioExceptionType.sendTimeout ||
+          cause.type == DioExceptionType.receiveTimeout) {
+        return '连接超时，请检查网络后刷新';
+      }
+      return '无法连接直播平台，请检查网络后刷新';
+    }
+    if (cause is TimeoutException) return '连接超时，请检查网络后刷新';
+    if (cause is SocketException) return '无法连接直播平台，请检查网络后刷新';
+    if (cause is FormatException) return '直播间信息格式异常，请稍后刷新';
+    if (cause is CoreError) {
+      final message = cause.toString().trim();
+      if (message.isNotEmpty && !RegExp(r'https?://|cookie|token|[\r\n]', caseSensitive: false).hasMatch(message)) {
+        return message;
+      }
+    }
+    return '暂时无法读取直播间信息，请稍后刷新';
+  }
 
   int _count = 0;
 
-  final int _kMaxChatMessageCount = 150;
+  static const _chatLimit = 150;
+  bool _scrollScheduled = false;
 
   @override
   void onInit() {
@@ -149,6 +200,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     });
     _initDanmakuMask();
     super.onInit();
+    _positionSubscription = player.stream.position.listen(onPlaybackPosition);
   }
 
   void _initDanmakuMask() async {
@@ -180,12 +232,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     _isProcessingBuffer = true;
     try {
+      final request = _roomRequest;
       final batch = List<LiveMessage>.from(danmakuBuffer);
       danmakuBuffer.clear();
 
       final batchMessages = batch.map((e) => e.message).toList();
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final allowedResults = await rustDanmakuMask.allowListBatch(texts: batchMessages, nowMs: BigInt.from(nowMs));
+
+      if (isClosed || request != _roomRequest) return;
 
       final filteredBatch = <LiveMessage>[];
       for (int i = 0; i < batch.length; i++) {
@@ -196,14 +251,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
       if (filteredBatch.isEmpty) return;
 
-      messages.addAll(filteredBatch);
-      if (messages.length > _kMaxChatMessageCount && !disableAutoScroll.value) {
-        messages.removeRange(0, messages.length - _kMaxChatMessageCount);
-      }
-
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => chatScrollToBottom(),
-      );
+      _appendMessages(filteredBatch);
       if (!liveStatus.value || isBackground) {
         return;
       }
@@ -227,7 +275,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void scrollListener() {
-    if (scrollController.position.userScrollDirection == ScrollDirection.forward) {
+    if (scrollController.positions.length == 1 &&
+        scrollController.position.userScrollDirection == ScrollDirection.forward) {
       disableAutoScroll.value = true;
     }
   }
@@ -277,29 +326,63 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   // 弹窗逻辑
 
   void refreshRoom() {
-    //messages.clear();
+    _roomRequest++;
     superChats.clear();
     liveDanmaku.stop();
+    liveDanmaku = site.liveSite.getDanmaku();
+    danmakuBuffer.clear();
 
     loadData();
   }
 
-  /// 聊天栏始终滚动到底部
+  // 手动上翻时保留三倍聊天记录。恢复自动滚动后立即收回额外缓存。
+  void _trimChat() {
+    final limit = disableAutoScroll.value ? _chatLimit * 3 : _chatLimit;
+    if (messages.length > limit) messages.removeRange(0, messages.length - limit);
+  }
+
+  void _appendMessages(Iterable<LiveMessage> items) {
+    messages.addAll(items);
+    _trimChat();
+    _scheduleScroll();
+  }
+
+  void _scheduleScroll() {
+    if (_scrollScheduled || disableAutoScroll.value) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (!isClosed) chatScrollToBottom();
+    });
+  }
+
   void chatScrollToBottom() {
-    if (scrollController.hasClients) {
-      // 如果手动上拉过，就不自动滚动到底部
-      if (disableAutoScroll.value) {
-        return;
-      }
-      scrollController.jumpTo(scrollController.position.maxScrollExtent);
+    if (disableAutoScroll.value || isClosed) return;
+    if (messages.length > _chatLimit) {
+      _trimChat();
+      _scheduleScroll();
+      return;
+    }
+    if (scrollController.positions.length != 1) return;
+    final position = scrollController.position;
+    if (position.hasContentDimensions && position.pixels != position.maxScrollExtent) {
+      position.jumpTo(position.maxScrollExtent);
     }
   }
 
-  /// 初始化弹幕接收事件
+  /// 连接关闭后仍可能有回调排队，只处理本次请求绑定的消息。
   void initDanmau() {
-    liveDanmaku.onMessage = onWSMessage;
-    liveDanmaku.onClose = onWSClose;
-    liveDanmaku.onReady = onWSReady;
+    final request = _roomRequest;
+    bool current() => !isClosed && request == _roomRequest;
+    liveDanmaku.onMessage = (message) {
+      if (current()) onWSMessage(message);
+    };
+    liveDanmaku.onClose = (message) {
+      if (current()) onWSClose(message);
+    };
+    liveDanmaku.onReady = () {
+      if (current()) onWSReady();
+    };
   }
 
   /// 接收到WebSocket信息
@@ -307,6 +390,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (msg.type == LiveMessageType.chat) {
       // 关键词屏蔽检查
       for (var keyword in AppSettingsController.instance.shieldList) {
+        if (keyword.trim().isEmpty) continue;
         Pattern? pattern;
         if (Utils.isRegexFormat(keyword)) {
           String removedSlash = Utils.removeRegexFormat(keyword);
@@ -326,7 +410,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
 
       // 当前直播间关键词屏蔽检查
-      for (var keyword in followUserBlock.value!.blockWords) {
+      final block = followUserBlock.value;
+      if (block == null) return;
+      for (var keyword in block.blockWords) {
+        if (keyword.trim().isEmpty) continue;
         Pattern? pattern;
         if (Utils.isRegexFormat(keyword)) {
           String removedSlash = Utils.removeRegexFormat(keyword);
@@ -345,7 +432,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       // 当前直播间发言用户屏蔽
       // todo: 更精细化的uid匹配
-      var accountInBlock = followUserBlock.value!.blockAccounts.any((item) => item.name == msg.userName);
+      var accountInBlock = block.blockAccounts.any((item) => item.name == msg.userName);
       if (accountInBlock) {
         return;
       }
@@ -354,13 +441,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (AppSettingsController.instance.danmakuMaskEnable.value && messages.length > 50) {
         danmakuBuffer.add(msg);
       } else {
-        if (messages.length > _kMaxChatMessageCount && !disableAutoScroll.value) {
-          messages.removeAt(0);
-        }
-        messages.add(msg);
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => chatScrollToBottom(),
-        );
+        _appendMessages([msg]);
         if (!liveStatus.value || isBackground) {
           return;
         }
@@ -404,9 +485,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 添加当前房间屏蔽词
   void addCurBlockWord(String word) {
-    // 为剥离getx做准备
-    if (!followUserBlock.value!.blockWords.contains(word) && word != "") {
-      followUserBlock.value!.blockWords.add(word);
+    final block = followUserBlock.value;
+    if (block == null) return;
+    if (word.trim().isEmpty) return;
+    final error = roomKeywordError(word);
+    if (error != null) {
+      SmartDialog.showToast(error);
+      return;
+    }
+    if (!block.blockWords.contains(word)) {
+      block.blockWords.add(word);
       FollowBlockService.instance.addBlockWord(siteId: site.id, roomId: roomId, word: word);
       followUserBlock.refresh();
     }
@@ -414,8 +502,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void delCurBlockWord(String word) {
-    if (followUserBlock.value!.blockWords.contains(word)) {
-      followUserBlock.value!.blockWords.remove(word);
+    final block = followUserBlock.value;
+    if (block == null) return;
+    if (block.blockWords.contains(word)) {
+      block.blockWords.remove(word);
       FollowBlockService.instance.removeBlockWord(siteId: site.id, roomId: roomId, word: word);
       followUserBlock.refresh();
     }
@@ -423,13 +513,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 添加当前房间屏蔽用户
   void addCurBlockAccount(String accName) {
-    bool exists = followUserBlock.value!.blockAccounts.any((acc) => acc.name == accName);
+    final block = followUserBlock.value;
+    if (block == null) return;
+    bool exists = block.blockAccounts.any((acc) => acc.name == accName);
     if (!exists && accName != "") {
       //todo: temp use uid == 0
       var accInMessage = messages.firstWhereOrNull((e) => e.userName == accName);
       var accId = accInMessage?.userId ?? "0";
       var acc = FollowUserBlockAccount(uid: accId, name: accName);
-      followUserBlock.value!.blockAccounts.add(acc);
+      block.blockAccounts.add(acc);
       FollowBlockService.instance.addBlockAccount(siteId: site.id, roomId: roomId, account: acc);
       followUserBlock.refresh();
     }
@@ -437,9 +529,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void delCurBlockAccount(String accName) {
-    bool exists = followUserBlock.value!.blockAccounts.any((acc) => acc.name == accName);
+    final block = followUserBlock.value;
+    if (block == null) return;
+    bool exists = block.blockAccounts.any((acc) => acc.name == accName);
     if (exists) {
-      followUserBlock.value!.blockAccounts.removeWhere((e) => e.name == accName);
+      block.blockAccounts.removeWhere((e) => e.name == accName);
       FollowBlockService.instance.removeBlockAccount(siteId: site.id, roomId: roomId, name: accName);
       followUserBlock.refresh();
     }
@@ -447,14 +541,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 添加一条系统消息
   void addSysMsg(String msg) {
-    messages.add(
+    _appendMessages([
       LiveMessage(
         type: LiveMessageType.chat,
         userName: "LiveSysMessage",
         message: msg,
         color: LiveMessageColor.white,
       ),
-    );
+    ]);
   }
 
   /// 接收到WebSocket关闭信息
@@ -467,13 +561,52 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     addSysMsg("弹幕服务器连接正常");
   }
 
+  void watchPlaybackAccount() {
+    if (!Get.isRegistered<PlatformService>()) return;
+    final accounts = PlatformService.instance.accountList;
+    Account? active() => accounts.firstWhereOrNull((a) => a.siteId == site.id && a.isActive);
+    _activeAccount = active();
+    _accountWorker ??= ever(accounts, (_) {
+      final old = _activeAccount;
+      final next = _activeAccount = active();
+      if (isClosed || (old?.uid == next?.uid && old?.credential == next?.credential)) return;
+      // 只有当前站点的登录状态改变才需要重新读取菜单和线路。
+      _clearPlayback();
+      unawaited(player.stop());
+      refreshRoom();
+    });
+  }
+
+  void _clearPlayback() {
+    _playRequest++;
+    _menuVersion++;
+    _cancelRetry();
+    _step = _PlaybackStep.idle;
+    _recovery = PlaybackRecovery();
+    currentQuality = currentLineIndex = -1;
+    qualities.clear();
+    playUrls.clear();
+    playHeaders = null;
+    currentQualityInfo.value = currentLineInfo.value = errorMsg.value = '';
+  }
+
+  // 斗鱼的轮播标记只表示房间状态，直播接口没有对应播放线路。
+  bool _hasStream(LiveRoomDetail room) => room.status || (room.isRecord && site.id != Constant.kDouyu);
+
   /// 加载直播间信息
   void loadData() async {
+    final request = ++_roomRequest;
+    watchPlaybackAccount();
+    _clearPlayback();
     try {
       SmartDialog.showLoading(msg: "");
+      error = null;
+      _roomErrorStack = null;
       loadError.value = false;
       addSysMsg("正在读取直播间信息");
-      detail.value = await site.liveSite.getRoomDetail(roomId: roomId);
+      final room = await site.liveSite.getRoomDetail(roomId: roomId);
+      if (request != _roomRequest || isClosed) return;
+      detail.value = room;
 
       if (site.id == Constant.kDouyin) {
         // 1.6.0之前收藏的WebRid
@@ -482,7 +615,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         if (detail.value!.roomId != roomId) {
           var oldId = roomId;
           rxRoomId.value = detail.value!.roomId;
-          if (followed.value) {
+          if (FollowService.instance.getFollowExist("${site.id}_$oldId")) {
             // 更新关注列表
             DBService.instance.deleteFollow("${site.id}_$oldId");
             DBService.instance.addFollow(
@@ -505,60 +638,33 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       // 确认房间关注状态
       followed.value = FollowService.instance.getFollowExist("${site.id}_$roomId");
       online.value = detail.value!.online;
-      liveStatus.value = detail.value!.status || detail.value!.isRecord;
+      liveStatus.value = _hasStream(room);
       followUserBlock.value = FollowBlockService.instance.getBlock(siteId: site.id, roomId: roomId);
       if (liveStatus.value) {
         getSuperChatMessage();
-        getPlayQualities();
+        unawaited(getPlayQualities());
         addSysMsg("开始连接弹幕服务器");
         initDanmau();
         liveDanmaku.start(detail.value?.danmakuData);
+      } else {
+        await player.stop();
       }
-      if (detail.value!.isRecord) {
+      if (request != _roomRequest || isClosed) return;
+      if (room.isRecord) {
         addSysMsg("当前主播未开播，正在轮播录像");
       }
-    } catch (e) {
-      Log.logPrint(e);
-      //SmartDialog.showToast(e.toString());
+    } catch (e, stack) {
+      if (request != _roomRequest || isClosed) return;
+      Log.w('读取直播间信息失败');
+      error = e;
+      _roomErrorStack = stack;
       loadError.value = true;
-      if (e is Error) {
-        error = e;
-      }
     } finally {
-      SmartDialog.dismiss(status: SmartStatus.loading);
+      if (request == _roomRequest) SmartDialog.dismiss(status: SmartStatus.loading);
     }
   }
 
-  /// 初始化播放器
-  void getPlayQualities() async {
-    currentQuality = -1;
-
-    try {
-      var playQualities = await site.liveSite.getPlayQualities(detail: detail.value!);
-
-      if (playQualities.isEmpty) {
-        SmartDialog.showToast("无法读取播放清晰度");
-        return;
-      }
-      qualities.assignAll(playQualities);
-      var qualityLevel = await getQualityLevel();
-      if (qualityLevel == 2) {
-        //最高
-        currentQuality = 0;
-      } else if (qualityLevel == 0) {
-        //最低
-        currentQuality = playQualities.length - 1;
-      } else {
-        //中间值
-        int middle = (playQualities.length / 2).floor();
-        currentQuality = middle;
-      }
-      await getPlayUrl();
-    } catch (e) {
-      Log.logPrint(e);
-      SmartDialog.showToast("无法读取播放清晰度");
-    }
-  }
+  Future<void> getPlayQualities() => _selectPlayback();
 
   Future<int> getQualityLevel() async {
     var qualityLevel = AppSettingsController.instance.qualityLevel.value;
@@ -573,116 +679,222 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     return qualityLevel;
   }
 
-  Future<void> getPlayUrl() async {
-    currentQualityInfo.value = qualities[currentQuality].quality;
-    currentLineInfo.value = "";
-    currentLineIndex = -1;
-    var playUrl = await site.liveSite.getPlayUrls(detail: detail.value!, quality: qualities[currentQuality]);
-    if (playUrl.urls.isEmpty) {
-      SmartDialog.showToast("无法读取播放地址");
-      return;
-    }
-    playUrls.assignAll(playUrl.urls); // 深拷贝
-    playHeaders = playUrl.headers;
-    currentLineIndex = 0;
-    currentLineInfo.value = "线路${currentLineIndex + 1}";
-    //重置错误次数
-    mediaErrorRetryCount = 0;
-    initPlaylist();
-  }
+  Future<void> getPlayUrl({int? qualityIndex}) => _selectPlayback(qualityIndex: qualityIndex ?? currentQuality);
 
-  void changePlayLine(int index) {
-    currentLineIndex = index;
-    //重置错误次数
-    mediaErrorRetryCount = 0;
-    setPlayer();
-  }
+  Future<void> changePlayLine(int index) => _selectPlayback(lineIndex: index);
 
-  void initPlaylist() async {
-    currentLineInfo.value = "线路${currentLineIndex + 1}";
-    errorMsg.value = "";
-
-    final mediaList = playUrls.map((url) {
-      var finalUrl = url;
-      if (AppSettingsController.instance.playerForceHttps.value) {
-        finalUrl = finalUrl.replaceAll("http://", "https://");
+  /// 请求期间保留在播菜单。后来的切换、换房或退出都使之前的响应失效。
+  Future<void> _selectPlayback({int? qualityIndex, int? lineIndex, bool automatic = false, bool reopen = false}) async {
+    final current = detail.value;
+    if (current == null || isClosed) return;
+    var room = current;
+    if (qualityIndex != null && !qualities.asMap().containsKey(qualityIndex)) return;
+    if (lineIndex != null && !playUrls.asMap().containsKey(lineIndex)) return;
+    final request = ++_playRequest;
+    bool stale() => request != _playRequest || isClosed;
+    _cancelRetry();
+    final plan = automatic ? _recovery : PlaybackRecovery();
+    final initial = qualityIndex == null && lineIndex == null && !reopen;
+    var menu = qualities.toList();
+    var index = initial ? -1 : qualityIndex ?? currentQuality;
+    Object? wanted = index < 0 ? null : PlaybackRecovery.qualityId(menu[index]);
+    while (!stale()) {
+      _step = automatic || reopen ? _PlaybackStep.recovering : _PlaybackStep.selecting;
+      _openFailure = null;
+      try {
+        if (reopen) {
+          if (!plan.tryReopen()) throw PlaybackFailure.expired;
+          menu = [];
+          room = await site.liveSite.getRoomDetail(roomId: roomId);
+          if (stale()) return;
+          if (!_hasStream(room)) {
+            detail.value = room;
+            liveStatus.value = false;
+            _clearPlayback();
+            await player.stop();
+            return;
+          }
+          lineIndex = null;
+        }
+        if (initial || reopen) {
+          menu = await site.liveSite.getPlayQualities(detail: room);
+          if (stale()) return;
+          if (menu.isEmpty) throw PlaybackFailure.other;
+          index = wanted == null ? -1 : menu.indexWhere((item) => PlaybackRecovery.qualityId(item) == wanted);
+          if (index < 0) {
+            final level = await getQualityLevel();
+            if (stale()) return;
+            index = switch (level) { 2 => 0, 0 => menu.length - 1, _ => menu.length ~/ 2 };
+          }
+        }
+        var urls = playUrls.toList();
+        var headers = playHeaders;
+        if (lineIndex == null) {
+          wanted = PlaybackRecovery.qualityId(menu[index]);
+          var result = await site.liveSite.getPlayUrls(detail: room, quality: menu[index]);
+          if (stale()) return;
+          // B 站可能只返回低于所选档位的线路。首播仅尝试相邻下一档，手选不代替用户降档。
+          if (initial && !reopen && site.id == Constant.kBiliBili && result.urls.isEmpty && index + 1 < menu.length) {
+            index++;
+            wanted = PlaybackRecovery.qualityId(menu[index]);
+            result = await site.liveSite.getPlayUrls(detail: room, quality: menu[index]);
+            if (stale()) return;
+          }
+          final refreshedRoom = result.refreshedRoom;
+          if (refreshedRoom != null) {
+            // 房间页可能同时增删、调整了其他档位。只提交与新线路对应的菜单。
+            if (refreshedRoom.roomId != room.roomId) throw PlaybackFailure.other;
+            final updated = await site.liveSite.getPlayQualities(detail: refreshedRoom);
+            if (stale()) return;
+            index = updated.indexWhere((item) => PlaybackRecovery.qualityId(item) == wanted);
+            if (index < 0) throw PlaybackFailure.expired;
+            room = refreshedRoom;
+            menu = updated;
+          }
+          urls = result.urls.where((url) => url.trim().isNotEmpty).toSet().toList();
+          if (urls.isEmpty) throw PlaybackFailure.other;
+          headers = PlaybackRecovery.mediaHeaders(result.headers);
+          await initializePlayer();
+          if (stale()) return;
+        }
+        var line = lineIndex ?? 0;
+        // 首播和自动重试沿用同一个次数上限。手动切换失败时保留在播选项。
+        _step = _PlaybackStep.opening;
+        while (true) {
+          var url = urls[line];
+          if (AppSettingsController.instance.playerForceHttps.value) {
+            url = url.replaceFirst(RegExp('^http://'), 'https://');
+          }
+          try {
+            await player.open(Media(url, httpHeaders: headers ?? const {}));
+          } catch (error) {
+            if (stale()) return;
+            _recordOpenFailure(PlaybackFailure.classify(error));
+          }
+          if (stale()) return;
+          if (_openFailure == null) break;
+          if (_openFailure != PlaybackFailure.other || (!automatic && playUrls.isNotEmpty)) throw _openFailure!;
+          final retry = plan.retry(line, urls.length);
+          if (retry == null) throw _openFailure!;
+          final waiter = _retryWaiter = Completer<void>();
+          _retry = Timer(retry.delay, _cancelRetry);
+          await waiter.future;
+          if (stale()) return;
+          if (_openFailure != PlaybackFailure.other) throw _openFailure!;
+          _openFailure = null;
+          line = retry.line;
+        }
+        if (lineIndex == null) {
+          _menuVersion++;
+          detail.value = room;
+          qualities.assignAll(menu);
+          currentQuality = index;
+          currentQualityInfo.value = menu[index].quality;
+          playUrls.assignAll(urls);
+          playHeaders = headers;
+        }
+        currentLineIndex = line;
+        currentLineInfo.value = '线路${line + 1}';
+        errorMsg.value = '';
+        _recovery = plan;
+        _step = _PlaybackStep.idle;
+        return;
+      } catch (error) {
+        if (stale()) return;
+        final failure = _openFailure ?? PlaybackFailure.classify(error);
+        if (failure == PlaybackFailure.expired && !reopen) {
+          reopen = true;
+          continue;
+        }
+        _step = _PlaybackStep.idle;
+        if (failure.restricted || automatic || plan.reopened) _recovery.blocked = true;
+        // 首播失败也允许手动选择其他真实档位，不把失败的档位标为正在播放。
+        if (initial && qualities.isEmpty && menu.isNotEmpty) {
+          _menuVersion++;
+          detail.value = room;
+          qualities.assignAll(menu);
+        }
+        if (automatic || playUrls.isEmpty) errorMsg.value = failure.message;
+        showPlaybackMessage(failure.message);
+        return;
       }
-      return Media(finalUrl, httpHeaders: playHeaders);
-    }).toList();
-
-    // 初始化播放器并设置 ao 参数
-    await initializePlayer();
-
-    await player.open(Playlist(mediaList));
+    }
   }
 
-  void setPlayer() async {
-    currentLineInfo.value = "线路${currentLineIndex + 1}";
-    errorMsg.value = "";
+  void onPlaybackPosition(Duration position) {
+    if (_step == _PlaybackStep.idle && _retry?.isActive != true && playUrls.isNotEmpty) {
+      _recovery.recordPosition(position);
+    }
+  }
 
-    await player.jump(currentLineIndex);
+  void _cancelRetry() {
+    _retry?.cancel();
+    _retry = null;
+    _retryWaiter?.complete();
+    _retryWaiter = null;
+  }
+
+  void _recordOpenFailure(PlaybackFailure failure) {
+    // 同一错误可能有多条回调，不能用后续的断线消息覆盖限流或拒绝访问。
+    if (_openFailure?.restricted == true) return;
+    if (_openFailure == null || failure != PlaybackFailure.other) _openFailure = failure;
+    if (failure != PlaybackFailure.other) _cancelRetry();
+  }
+
+  void showPlaybackMessage(String message) => SmartDialog.showToast(message);
+
+  @override
+  void mediaEnd() {
+    super.mediaEnd();
+    // 换源过程中上一条流也会结束，不能据此判断新流打开失败。
+    if (_step != _PlaybackStep.opening) _recover(PlaybackFailure.other);
   }
 
   @override
-  void mediaEnd() async {
-    super.mediaEnd();
-    if (mediaErrorRetryCount < 2) {
-      Log.d("播放结束，尝试第${mediaErrorRetryCount + 1}次刷新");
-      if (mediaErrorRetryCount == 1) {
-        //延迟一秒再刷新
-        await Future.delayed(const Duration(seconds: 1));
-      }
-      mediaErrorRetryCount += 1;
-      //刷新一次
-      setPlayer();
+  void mediaError(String error) => _recover(PlaybackFailure.classify(error));
+
+  void _recover(PlaybackFailure failure) {
+    if (isClosed) return;
+    if (_step == _PlaybackStep.opening) {
+      _recordOpenFailure(failure);
       return;
     }
-
-    Log.d("播放结束");
-    // 遍历线路，如果全部链接都断开就是直播结束了
-    if (playUrls.length - 1 == currentLineIndex) {
-      liveStatus.value = false;
-    } else {
-      changePlayLine(currentLineIndex + 1);
-
-      //setPlayer();
+    if (_step == _PlaybackStep.recovering && failure.restricted) {
+      // 过期刷新还在等平台响应时收到拒绝，不再用它继续取流。
+      _playRequest++;
+      _step = _PlaybackStep.idle;
     }
-  }
-
-  int mediaErrorRetryCount = 0;
-
-  @override
-  void mediaError(String error) async {
-    super.mediaEnd();
-    if (mediaErrorRetryCount < 2) {
-      Log.d("播放失败，尝试第${mediaErrorRetryCount + 1}次刷新");
-      if (mediaErrorRetryCount == 1) {
-        //延迟一秒再刷新
-        await Future.delayed(const Duration(seconds: 1));
-      }
-      mediaErrorRetryCount += 1;
-      //刷新一次
-      setPlayer();
+    if (_step != _PlaybackStep.idle || playUrls.isEmpty || _recovery.blocked) return;
+    // 同一故障可能同时报告 error 和 completed。限制类错误优先取消等待中的自动请求。
+    if (failure == PlaybackFailure.other && _retry?.isActive == true) return;
+    _retry?.cancel();
+    if (failure == PlaybackFailure.expired && !_recovery.reopened) {
+      _retry = Timer(const Duration(milliseconds: 450), () => _selectPlayback(automatic: true, reopen: true));
       return;
     }
-
-    if (playUrls.length - 1 == currentLineIndex) {
-      errorMsg.value = "播放失败";
-      SmartDialog.showToast("播放失败:$error");
-    } else {
-      //currentLineIndex += 1;
-      //setPlayer();
-      changePlayLine(currentLineIndex + 1);
+    if (failure == PlaybackFailure.other) {
+      final retry = _recovery.retry(currentLineIndex, playUrls.length);
+      if (retry != null) {
+        _retry = Timer(retry.delay, () => _selectPlayback(automatic: true, lineIndex: retry.line));
+        return;
+      }
     }
+    _recovery.blocked = true;
+    errorMsg.value = failure.message;
+    showPlaybackMessage(failure.message);
   }
 
   /// 读取SC
   void getSuperChatMessage() async {
+    final room = detail.value;
+    if (room == null) return;
+    final request = _roomRequest;
     try {
-      var sc = await site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId);
+      final sc = await site.liveSite.getSuperChatMessage(roomId: room.roomId);
+      if (request != _roomRequest || isClosed) return;
       superChats.addAll(sc);
-    } catch (e) {
-      Log.logPrint(e);
+    } catch (_) {
+      if (request != _roomRequest || isClosed) return;
       addSysMsg("SC读取失败");
     }
   }
@@ -731,7 +943,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         ..liveStatus.value = liveStatus.value ? 2 : 1
         ..cover.value = detail.value?.cover ?? "",
     );
-    followed.value = true;
+    if (!isClosed && id == "${site.id}_$roomId") followed.value = true;
     EventBus.instance.emit(Constant.kUpdateFollow, id);
   }
 
@@ -740,13 +952,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (detail.value == null) {
       return;
     }
+    final id = "${site.id}_$roomId";
     if (!await Utils.showAlertDialog("确定要取消关注该用户吗？", title: "取消关注")) {
       return;
     }
 
-    var id = "${site.id}_$roomId";
+    if (isClosed || id != "${site.id}_$roomId") return;
     await FollowService.instance.removeFollowUser(id);
-    followed.value = false;
+    if (!isClosed && id == "${site.id}_$roomId") followed.value = false;
     EventBus.instance.emit(Constant.kUpdateFollow, id);
   }
 
@@ -766,7 +979,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   Future<void> visitWebLive() async {
-    Uri uri = Uri.parse(detail.value!.url);
+    final room = detail.value;
+    if (room == null) return;
+    final uri = Uri.parse(room.url);
     if (await canLaunchUrl(uri) || runningInSandbox()) {
       await launchUrl(uri);
     } else {
@@ -802,8 +1017,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       builder: (context) {
         return Container(
           decoration: BoxDecoration(
-            borderRadius: AppStyle.radius12,
-            color: Theme.of(context).cardColor,
+            borderRadius: AppStyle.radius32,
+            color: Theme.of(context).colorScheme.surface,
           ),
           padding: AppStyle.edgeInsetsA4,
           child: Obx(
@@ -826,207 +1041,93 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void showQualitySheet() {
+    final version = menuVersion;
     Utils.showBottomSheet(
       title: "切换清晰度",
-      child: RadioGroup(
-        groupValue: currentQuality,
-        onChanged: (e) async {
+      child: PlayerOptionList(
+        labels: qualities.map((quality) => quality.quality).toList(),
+        selected: currentQuality,
+        onSelected: (value) async {
           Get.back();
-          currentQuality = e ?? 0;
-          await getPlayUrl();
+          if (version == menuVersion) await getPlayUrl(qualityIndex: value);
         },
-        child: ListView.builder(
-          itemCount: qualities.length,
-          itemBuilder: (_, i) {
-            var item = qualities[i];
-            return RadioListTile(
-              value: i,
-              title: Text(item.quality),
-            );
-          },
-        ),
       ),
     );
   }
 
   void showPlayUrlsSheet() {
+    final version = menuVersion;
+    final formats = playUrls.map((url) => url.contains('.flv') ? 'FLV' : 'HLS').toList();
     Utils.showBottomSheet(
-      title: "切换线路",
-      child: RadioGroup(
-        groupValue: currentLineIndex,
-        onChanged: (e) {
+      title: '切换线路',
+      child: PlayerOptionList(
+        labels: List.generate(formats.length, (i) => '线路${i + 1}'),
+        selected: currentLineIndex,
+        format: (i) => formats[i],
+        onSelected: (value) {
           Get.back();
-          //currentLineIndex = i;
-          //setPlayer();
-          changePlayLine(e ?? 0);
+          if (version == menuVersion) changePlayLine(value);
         },
-        child: ListView.builder(
-          itemCount: playUrls.length,
-          itemBuilder: (_, i) {
-            return RadioListTile(
-              value: i,
-              title: Text("线路${i + 1}"),
-              secondary: Text(
-                playUrls[i].contains(".flv") ? "FLV" : "HLS",
-              ),
-            );
-          },
-        ),
       ),
     );
   }
 
   void showPlayerSettingsSheet() {
+    final settings = AppSettingsController.instance;
     Utils.showBottomSheet(
-      title: "画面尺寸",
-      child: Obx(
-        () => ListView(
-          padding: AppStyle.edgeInsetsV12,
-          children: [
-            RadioGroup(
-              groupValue: AppSettingsController.instance.scaleMode.value,
-              onChanged: (e) {
-                AppSettingsController.instance.setScaleMode(e ?? 0);
-                updateScaleMode();
-              },
-              child: Column(
-                children: [
-                  RadioListTile(
-                    value: 0,
-                    title: const Text("适应"),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  RadioListTile(
-                    value: 1,
-                    title: const Text("拉伸"),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  RadioListTile(
-                    value: 2,
-                    title: const Text("铺满"),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  RadioListTile(
-                    value: 3,
-                    title: const Text("16:9"),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  RadioListTile(
-                    value: 4,
-                    title: const Text("4:3"),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  RadioListTile(
-                    value: 5,
-                    title: Obx(() => Text(
-                        "自定义（${AppSettingsController.instance.aspectWidth.value}:${AppSettingsController.instance.aspectHeight.value}）")),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+      title: '画面尺寸',
+      child: Obx(() => PlayerOptionList.scale(
+            width: settings.aspectWidth.value,
+            height: settings.aspectHeight.value,
+            selected: settings.scaleMode.value,
+            onSelected: (value) {
+              settings.setScaleMode(value);
+              updateScaleMode();
+            },
+          )),
     );
   }
 
   void showAspectRatioSheet() {
-    final widthController = TextEditingController(text: AppSettingsController.instance.aspectWidth.value.toString());
-    final heightController = TextEditingController(text: AppSettingsController.instance.aspectHeight.value.toString());
+    final settings = AppSettingsController.instance;
     Utils.showBottomSheet(
-      title: "自定义缩放比例",
-      child: Padding(
-        padding: AppStyle.edgeInsetsH16,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: widthController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: "宽",
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                AppStyle.hGap12,
-                const Text("x", style: TextStyle(fontSize: 18)),
-                AppStyle.hGap12,
-                Expanded(
-                  child: TextField(
-                    controller: heightController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: "高",
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            AppStyle.vGap12,
-            TextButton(
-              onPressed: () {
-                final w = int.tryParse(widthController.text) ?? 16;
-                final h = int.tryParse(heightController.text) ?? 9;
-                if (w <= 0 || h <= 0) return;
-                AppSettingsController.instance.setAspectWidth(w);
-                AppSettingsController.instance.setAspectHeight(h);
-                AppSettingsController.instance.setAspectByUser(w / h);
-                AppSettingsController.instance.setScaleMode(5);
-                updateScaleMode();
-                Get.back();
-              },
-              child: const Text("确定"),
-            ),
-          ],
-        ),
+      title: '自定义缩放比例',
+      wrapContent: true,
+      child: RoomAspectRatioInput(
+        width: settings.aspectWidth.value,
+        height: settings.aspectHeight.value,
+        onApply: (width, height) {
+          settings.setAspectWidth(width);
+          settings.setAspectHeight(height);
+          settings.setAspectByUser(width / height);
+          settings.setScaleMode(5);
+          updateScaleMode();
+          Get.back();
+        },
       ),
     );
   }
 
   void showFollowBlockShield({bool blockWords = true}) {
-    TextEditingController keywordController = TextEditingController();
-
-    void addKeyword() {
-      if (keywordController.text.isEmpty) {
-        SmartDialog.showToast("请输入${blockWords ? "关键词" : "用户名"}");
-        return;
-      }
-      addCurBlockWord(keywordController.text.trim());
-      keywordController.text = "";
+    if (followUserBlock.value == null) {
+      SmartDialog.showToast('直播间信息尚未加载');
+      return;
     }
-
     Utils.showBottomSheet(
-      title: "当前主播${blockWords ? "弹幕" : "用户"}屏蔽",
+      title: "当前主播${blockWords ? "关键词" : "用户"}屏蔽",
       child: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
-          TextField(
-            controller: keywordController,
-            decoration: InputDecoration(
-              contentPadding: AppStyle.edgeInsetsH12,
-              border: const OutlineInputBorder(),
-              hintText: "请输入${blockWords ? "关键词" : "用户名"}",
-              suffixIcon: TextButton.icon(
-                onPressed: addKeyword,
-                icon: const Icon(Icons.add),
-                label: const Text("添加"),
-              ),
-            ),
-            onSubmitted: (e) {
-              addKeyword();
-            },
+          RoomBlockInput(
+            blockWords: blockWords,
+            onAddWord: addCurBlockWord,
+            onAddAccount: addCurBlockAccount,
           ),
           AppStyle.vGap12,
           Obx(() {
-            var len =
-                blockWords ? followUserBlock.value!.blockWords.length : followUserBlock.value!.blockAccounts.length;
+            final block = followUserBlock.value;
+            if (block == null) return const SizedBox.shrink();
+            final len = blockWords ? block.blockWords.length : block.blockAccounts.length;
             return Text(
               "已添加$len个${blockWords ? "关键词" : "用户"}（点击移除）",
               style: Get.textTheme.titleSmall,
@@ -1034,7 +1135,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           }),
           AppStyle.vGap12,
           Obx(() {
-            final block = followUserBlock.value!;
+            final block = followUserBlock.value;
+            if (block == null) return const SizedBox.shrink();
 
             final List<({String label, VoidCallback onTap})> items = blockWords
                 ? block.blockWords
@@ -1064,7 +1166,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                       onTap: item.onTap,
                       child: Container(
                         decoration: BoxDecoration(
-                          border: Border.all(color: Colors.grey),
+                          color: Get.theme.colorScheme.surfaceContainerHigh,
                           borderRadius: AppStyle.radius24,
                         ),
                         padding: AppStyle.edgeInsetsH12.copyWith(top: 4, bottom: 4),
@@ -1125,11 +1227,18 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     );
   }
 
+  // 转屏过渡或分屏时，菜单布局以实际窗口方向为准。
+  bool get usePortraitControls {
+    final context = globalPlayerKey.currentContext ?? Get.context;
+    if (context == null || !context.mounted) return isVertical.value;
+    final direction = MediaQuery.maybeOrientationOf(context);
+    return direction == null ? isVertical.value : direction == Orientation.portrait;
+  }
+
   // 弹出sc列表
   void showSuperChatSheet({int? duration}) {
     if (fullScreenState.value) {
-      if (isVertical.value && duration == null) {
-        // 不适配竖屏直播间
+      if (duration == null && usePortraitControls) {
         Utils.showBottomSheet(
           title: "SC列表",
           child: Obx(
@@ -1183,62 +1292,30 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
     Utils.showBottomSheet(
-      title: "定时关闭",
-      child: ListView(
-        children: [
-          Obx(
-            () => SwitchListTile(
-              title: Text(
-                "启用定时关闭",
-                style: Get.textTheme.titleMedium,
+      title: '定时关闭',
+      wrapContent: true,
+      child: Obx(() => Column(mainAxisSize: MainAxisSize.min, children: [
+            if (autoExitEnable.value)
+              Padding(
+                padding: AppStyle.edgeInsetsH16,
+                child: Obx(() => AutoExitCountdown(seconds: countdown.value, minutes: autoExitMinutes.value)),
               ),
-              value: autoExitEnable.value,
-              onChanged: (e) {
-                autoExitEnable.value = e;
-
-                setAutoExit();
-                //controller.setAutoExitEnable(e);
-              },
-            ),
-          ),
-          Obx(
-            () => ListTile(
+            AutoExitControls(
+              room: true,
               enabled: autoExitEnable.value,
-              title: Text(
-                "自动关闭时间：${autoExitMinutes.value ~/ 60}小时${autoExitMinutes.value % 60}分钟",
-                style: Get.textTheme.titleMedium,
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                var value = await showTimePicker(
-                  context: Get.context!,
-                  initialTime: TimeOfDay(
-                    hour: autoExitMinutes.value ~/ 60,
-                    minute: autoExitMinutes.value % 60,
-                  ),
-                  initialEntryMode: TimePickerEntryMode.inputOnly,
-                  builder: (_, child) {
-                    return MediaQuery(
-                      data: Get.mediaQuery.copyWith(
-                        alwaysUse24HourFormat: true,
-                      ),
-                      child: child!,
-                    );
-                  },
-                );
-                if (value == null || (value.hour == 0 && value.minute == 0)) {
-                  return;
-                }
-                var duration = Duration(hours: value.hour, minutes: value.minute);
-                autoExitMinutes.value = duration.inMinutes;
-                AppSettingsController.instance.setRoomAutoExitDuration(autoExitMinutes.value);
-                //setAutoExitDuration(duration.inMinutes);
+              minutes: autoExitMinutes.value,
+              onChanged: (enabled) {
+                autoExitEnable.value = enabled;
+                setAutoExit();
+              },
+              onDuration: (minutes) {
+                if (isClosed || !autoExitEnable.value) return;
+                autoExitMinutes.value = minutes;
+                AppSettingsController.instance.setRoomAutoExitDuration(minutes);
                 setAutoExit();
               },
             ),
-          ),
-        ],
-      ),
+          ])),
     );
   }
 
@@ -1276,11 +1353,22 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
+    final request = ++_roomRequest;
+    _clearPlayback();
     rxSite.value = site;
     rxRoomId.value = roomId;
+    detail.value = null;
+    online.value = 0;
+    followed.value = false;
+    liveStatus.value = false;
+    isVertical.value = site.id == Constant.kDouyin;
+    disableAutoScroll.value = false;
+    followUserBlock.value = null;
+    watchPlaybackAccount();
 
     // 清除全部消息
     liveDanmaku.stop();
+    danmakuBuffer.clear();
     messages.clear();
     superChats.clear();
     danmakuController?.clear();
@@ -1293,6 +1381,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     // 停止播放
     await player.stop();
+    if (request != _roomRequest || isClosed) return;
 
     // 刷新信息
     loadData();
@@ -1300,12 +1389,13 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void copyErrorDetail() {
-    Utils.copyToClipboard('''直播平台：${rxSite.value.name}
-房间号：${rxRoomId.value}
-错误信息：
-${error?.toString()}
-----------------
-${error?.stackTrace}''');
+    Utils.copyToClipboard([
+      '直播平台：${site.name}',
+      '房间号：$roomId',
+      '错误信息：$roomLoadMessage',
+      if (error != null) '类型：${error.runtimeType}',
+      if (_roomErrorStack != null) _roomErrorStack.toString(),
+    ].join('\n'));
     SmartDialog.showToast("已复制错误信息");
   }
 
@@ -1313,34 +1403,31 @@ ${error?.stackTrace}''');
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
 
-    if (state == AppLifecycleState.paused) {
-      var height = MediaQuery.of(Get.context!).padding.top;
-      Log.d("当前状态栏高度$height");
-      Log.d("进入后台");
-      //进入后台，关闭弹幕
-      danmakuController?.clear();
+    if (state == AppLifecycleState.paused && !isBackground) {
       isBackground = true;
-    } else
-    //返回前台
-    if (state == AppLifecycleState.resumed) {
-      // update();
-      var height = MediaQuery.of(Get.context!).padding.top;
-      Log.d("当前状态栏高度$height");
-      Log.d("返回前台");
-      danmakuController?.resume;
+      danmakuController?.clear();
+    } else if (state == AppLifecycleState.resumed && isBackground) {
       isBackground = false;
+      danmakuController?.resume();
     }
   }
 
   @override
   void onClose() {
+    _playRequest++;
+    _cancelRetry();
+    _positionSubscription?.cancel();
+    _accountWorker?.dispose();
+    _activeAccount = null;
     WidgetsBinding.instance.removeObserver(this);
-    scrollController.removeListener(scrollListener);
+    subscription?.cancel();
+    scrollController.dispose();
     autoExitTimer?.cancel();
     danmakuTimer?.cancel();
     HistoryService.instance.stop();
 
     liveDanmaku.stop();
+    danmakuBuffer.clear();
     danmakuController = null;
     // 直接退出直播间不经过 resetRoom，这里补一次：表情是分房间下发的，
     // 留在静态缓存里的源图句柄与合成位图出房间后就没有复用价值了。

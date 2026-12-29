@@ -267,8 +267,8 @@ class LocalStorageService extends GetxService {
   /// 隐藏取消关注快速按钮
   static const String kHideRemoveFollow = "kHideRemoveFollow";
 
-  /// 虎牙自定义 HYSDK_UA
-  static const String kHuyaSdkUa = "HuyaSdkUa";
+  /// 仅用于清理已移除的旧版播放配置和过滤旧备份。
+  static const String retiredHuyaSetting = 'HuyaSdkUa';
 
   /// 关注列表快照（直播状态缓存）
   static const String kFollowSnapshot = "FollowSnapshot";
@@ -294,7 +294,7 @@ class LocalStorageService extends GetxService {
   T getValue<T>(dynamic key, T defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      Log.d("Get LocalStorage：$key");
       return value;
     } catch (e) {
       Log.logPrint(e);
@@ -305,7 +305,7 @@ class LocalStorageService extends GetxService {
   T? getNullValue<T>(dynamic key, T? defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T?;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      Log.d("Get LocalStorage：$key");
       return value;
     } catch (e) {
       Log.logPrint(e);
@@ -314,7 +314,7 @@ class LocalStorageService extends GetxService {
   }
 
   Future setValue<T>(dynamic key, T value) async {
-    Log.d("Set LocalStorage：$key\r\n$value");
+    Log.d("Set LocalStorage：$key");
     return await settingsBox.put(key, value);
   }
 

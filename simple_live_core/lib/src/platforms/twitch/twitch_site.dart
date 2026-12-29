@@ -306,6 +306,12 @@ class TwitchSite implements LiveSite {
   }
 
   @override
+  void clearAccount() {}
+
+  @override
+  void cancelQRCode() {}
+
+  @override
   Future<QRCode> getQRCode() {
     // TODO: implement getQRCode
     throw UnimplementedError();

@@ -4,8 +4,10 @@ import 'dart:math' as math;
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
-import 'package:remixicon/remixicon.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
+import 'package:simple_live_app/widgets/coui/coui_edit_dialog.dart';
+import 'package:simple_live_app/widgets/coui/coui_dialog.dart';
+import 'package:simple_live_app/widgets/coui/coui_side_panel.dart';
 import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -16,7 +18,7 @@ import 'package:simple_live_app/app/utils/permission_handler.dart';
 import 'package:simple_live_app/requests/common_request.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-typedef TextValidate = bool Function(String text);
+export 'package:simple_live_app/widgets/coui/coui_edit_dialog.dart' show TextEditItem, TextValidate;
 
 class Utils {
   static late PackageInfo packageInfo;
@@ -53,60 +55,31 @@ class Utils {
     String confirm = '',
     String cancel = '',
     bool selectable = false,
+    bool destructive = false,
     List<Widget>? actions,
   }) async {
-    var result = await Get.dialog(
-      AlertDialog(
-        title: Text(title),
-        content: Container(
-          constraints: const BoxConstraints(
-            maxHeight: 400,
-          ),
-          child: SingleChildScrollView(
-            child: Padding(
-              padding: AppStyle.edgeInsetsV12,
-              child: selectable ? SelectableText(content) : Text(content),
-            ),
-          ),
-        ),
-        actions: [
-          ...?actions,
-          TextButton(
-            onPressed: (() => Get.back(result: false)),
-            child: Text(cancel.isEmpty ? "取消" : cancel),
-          ),
-          TextButton(
-            onPressed: (() => Get.back(result: true)),
-            child: Text(confirm.isEmpty ? "确定" : confirm),
-          ),
-        ],
-      ),
-    );
-    return result ?? false;
+    return await showCouiDialog<bool>(CouiDialog(
+          title: title.isEmpty ? null : Text(title),
+          actions: actions,
+          destructive: destructive,
+          confirm: confirm,
+          cancel: cancel,
+          onCancel: () => Get.back(result: false),
+          onConfirm: () => Get.back(result: true),
+          child: selectable ? SelectableText(content) : Text(content),
+        )) ??
+        false;
   }
 
-  /// 提示弹窗
-  /// - `content` 内容
-  /// - `title` 弹窗标题
-  /// - `confirm` 确认按钮内容，留空为确定
   static Future<bool> showMessageDialog(String content,
       {String title = '', String confirm = '', bool selectable = false}) async {
-    var result = await Get.dialog(
-      AlertDialog(
-        title: Text(title),
-        content: Padding(
-          padding: AppStyle.edgeInsetsV12,
+    return await showCouiDialog<bool>(CouiDialog(
+          title: title.isEmpty ? null : Text(title),
+          confirm: confirm,
+          onConfirm: () => Get.back(result: true),
           child: selectable ? SelectableText(content) : Text(content),
-        ),
-        actions: [
-          TextButton(
-            onPressed: (() => Get.back(result: true)),
-            child: Text(confirm.isEmpty ? "确定" : confirm),
-          ),
-        ],
-      ),
-    );
-    return result ?? false;
+        )) ??
+        false;
   }
 
   static void showRightDialog({
@@ -124,62 +97,18 @@ class Utils {
           position: Tween<Offset>(
             begin: const Offset(1, 0),
             end: Offset.zero,
-          ).animate(controller.view),
+          ).animate(controller.drive(CurveTween(curve: Curves.easeOutCubic))),
           child: child,
         );
       },
       useSystem: useSystem,
       maskColor: Colors.transparent,
       animationTime: const Duration(milliseconds: 200),
-      builder: (context) => Material(
-        color: Get.theme.cardColor,
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(4),
-          bottomLeft: Radius.circular(4),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: width + MediaQuery.of(context).padding.right,
-          child: Padding(
-            padding: EdgeInsets.only(
-              right: MediaQuery.of(context).padding.right,
-            ),
-            child: SafeArea(
-              left: false,
-              right: false,
-              child: MediaQuery(
-                data: const MediaQueryData(padding: EdgeInsets.zero),
-                child: Column(
-                  children: [
-                    ListTile(
-                      visualDensity: VisualDensity.compact,
-                      contentPadding: EdgeInsets.zero,
-                      leading: IconButton(
-                        onPressed: () {
-                          SmartDialog.dismiss(status: SmartStatus.allCustom).then(
-                            (value) => onDismiss?.call(),
-                          );
-                        },
-                        icon: const Icon(Icons.arrow_back),
-                      ),
-                      title: Text(
-                        title,
-                        style: Get.textTheme.titleMedium,
-                      ),
-                    ),
-                    Divider(
-                      height: 1,
-                      color: Colors.grey.withAlpha(25),
-                    ),
-                    Expanded(
-                      child: child,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+      builder: (context) => CouiSidePanel(
+        title: title,
+        width: width,
+        onClose: () => SmartDialog.dismiss(status: SmartStatus.allCustom).then((_) => onDismiss?.call()),
+        child: child,
       ),
     );
   }
@@ -200,7 +129,7 @@ class Utils {
           position: Tween<Offset>(
             begin: const Offset(1, 0),
             end: Offset.zero,
-          ).animate(controller.view),
+          ).animate(controller.drive(CurveTween(curve: Curves.easeOutCubic))),
           child: child,
         );
       },
@@ -209,60 +138,12 @@ class Utils {
       maskColor: Colors.transparent,
       animationTime: const Duration(milliseconds: 200),
       displayTime: duration != null ? Duration(seconds: duration) : null,
-      builder: (context) => Material(
-        color: duration != null ? Colors.transparent : Get.theme.cardColor,
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(4),
-          bottomLeft: Radius.circular(4),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: width + MediaQuery.of(context).padding.right,
-          child: Padding(
-            padding: EdgeInsets.only(
-              right: MediaQuery.of(context).padding.right,
-            ),
-            child: SafeArea(
-              left: false,
-              right: false,
-              child: MediaQuery(
-                data: const MediaQueryData(padding: EdgeInsets.zero),
-                child: Column(
-                  children: [
-                    // hide title when auto-sc
-                    ...(title != null
-                        ? [
-                            ListTile(
-                              visualDensity: VisualDensity.compact,
-                              contentPadding: EdgeInsets.zero,
-                              leading: IconButton(
-                                onPressed: () {
-                                  SmartDialog.dismiss(status: SmartStatus.allCustom).then(
-                                    (value) => onDismiss?.call(),
-                                  );
-                                },
-                                icon: const Icon(Icons.arrow_back),
-                              ),
-                              title: Text(
-                                title,
-                                style: Get.textTheme.titleMedium,
-                              ),
-                            ),
-                            Divider(
-                              height: 1,
-                              color: Colors.grey.withAlpha(25),
-                            ),
-                          ]
-                        : []),
-                    Expanded(
-                      child: child,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+      builder: (context) => CouiSidePanel(
+        title: title,
+        width: width,
+        transparent: duration != null,
+        onClose: () => SmartDialog.dismiss(status: SmartStatus.allCustom).then((_) => onDismiss?.call()),
+        child: child,
       ),
     );
   }
@@ -271,41 +152,14 @@ class Utils {
     SmartDialog.dismiss(status: SmartStatus.allCustom);
   }
 
-  static Future showBottomSheet({
+  static Future<T?> showBottomSheet<T>({
     required String title,
     required Widget child,
     double maxWidth = 600,
-  }) async {
-    var result = await showModalBottomSheet(
-      context: Get.context!,
-      constraints: BoxConstraints(
-        maxWidth: maxWidth,
-      ),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(12),
-          topRight: Radius.circular(12),
-        ),
-      ),
-      builder: (_) => Column(
-        children: [
-          ListTile(
-            contentPadding: const EdgeInsets.only(
-              left: 12,
-            ),
-            title: Text(title),
-            trailing: IconButton(
-              onPressed: Get.back,
-              icon: const Icon(Remix.close_line),
-            ),
-          ),
-          Expanded(
-            child: child,
-          ),
-        ],
-      ),
-    );
-    return result;
+    bool wrapContent = false,
+  }) {
+    return showCouiBottomSheet<T>(Get.context!,
+        title: title, maxWidth: maxWidth, wrapContent: wrapContent, child: child);
   }
 
   /// 文本编辑的弹窗
@@ -323,219 +177,84 @@ class Utils {
     List<Widget>? actions,
     TextEditingController? textController,
   }) async {
-    final TextEditingController textEditingController = textController ?? TextEditingController(text: content);
-    var result = await Get.dialog(
-      AlertDialog(
-        title: Text(title),
-        content: Padding(
-          padding: AppStyle.edgeInsetsT12,
-          child: TextFormField(
-            controller: textEditingController,
-            autofocus: true,
-            decoration: InputDecoration(
-              border: const OutlineInputBorder(),
-              contentPadding: AppStyle.edgeInsetsA12,
-              hintText: hintText ?? title,
-            ),
-            autovalidateMode: AutovalidateMode.onUserInteraction,
-            validator: (text) {
-              if (validate == null) return null;
-              return validate(text ?? '') ? null : '内容格式不正确';
-            },
-          ),
-        ),
-        actions: [
-          ...?actions,
-          TextButton(
-            onPressed: Get.back,
-            child: const Text("取消"),
-          ),
-          TextButton(
-            onPressed: () {
-              if (validate != null && !validate(textEditingController.text)) {
-                return;
-              }
-
-              Get.back(result: textEditingController.text);
-            },
-            child: const Text("确定"),
-          ),
-        ],
-      ),
-      // barrierColor:
-      //     Get.isDarkMode ? Colors.grey.withOpacity(.3) : Colors.black38,
-    );
-    return result;
+    final result = await showCouiDialog<Map<String, String>>(CouiEditDialog(
+      title: title,
+      confirm: confirm,
+      cancel: cancel,
+      actions: actions,
+      textController: textController,
+      items: [TextEditItem(key: 'value', value: content, hintText: hintText ?? title, validate: validate)],
+    ));
+    return result?['value'];
   }
 
-  /// 多行文本编辑的弹窗
-  /// - `items` 文本项配置
-  /// - `title` 弹窗标题
-  /// - `confirm` 确认按钮内容
-  /// - `cancel` 取消按钮内容
   static Future<Map<String, String>?> showEditTextsDialog(
     List<TextEditItem> items, {
     String title = '',
     String confirm = '',
     String cancel = '',
-  }) async {
-    final controllers = items.map((item) => TextEditingController(text: item.value)).toList();
-    final result = await Get.dialog<Map<String, String>>(
-      AlertDialog(
-        title: Text(title),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (int i = 0; i < items.length; i++) ...[
-                if (i > 0) const SizedBox(height: 12),
-                TextField(
-                  controller: controllers[i],
-                  autofocus: i == 0,
-                  obscureText: items[i].obscureText,
-                  keyboardType: items[i].keyboardType,
-                  decoration: InputDecoration(
-                    border: const OutlineInputBorder(),
-                    contentPadding: AppStyle.edgeInsetsA12,
-                    labelText: items[i].label,
-                    hintText: items[i].hintText,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: Get.back,
-            child: Text(
-              cancel.isEmpty ? '取消' : cancel,
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              for (int i = 0; i < items.length; i++) {
-                final validate = items[i].validate;
-                if (validate != null && !validate(controllers[i].text)) {
-                  return;
-                }
-              }
-              Get.back(
-                result: {
-                  for (int i = 0; i < items.length; i++) items[i].key: controllers[i].text,
-                },
-              );
-            },
-            child: Text(
-              confirm.isEmpty ? '确定' : confirm,
-            ),
-          ),
-        ],
-      ),
+  }) {
+    return showCouiDialog<Map<String, String>>(
+      CouiEditDialog(items: items, title: title, confirm: confirm, cancel: cancel),
     );
-    for (final controller in controllers) {
-      controller.dispose();
-    }
-    return result;
   }
 
-  static Future<T?> showOptionDialog<T>(
-    List<T> contents,
-    T value, {
-    String title = '',
-  }) async {
-    var result = await Get.dialog(
-      SimpleDialog(
-        title: Text(title),
-        children: [
-          RadioGroup<T>(
-            groupValue: value,
-            onChanged: (e) {
-              Get.back(result: e);
-            },
-            child: Column(
-              children: contents
-                  .map(
-                    (e) => RadioListTile<T>(
-                      title: Text(e.toString()),
-                      value: e,
-                    ),
-                  )
-                  .toList(),
+  static Future<T?> showOptionDialog<T>(List<T> contents, T value, {String title = ''}) {
+    return showMapOptionDialog({for (final item in contents) item: item.toString()}, value, title: title);
+  }
+
+  static Future<T?> showMapOptionDialog<T>(Map<T, String> contents, T value, {String title = ''}) {
+    return showCouiDialog<T>(CouiDialog(
+      title: title.isEmpty ? null : Text(title),
+      onCancel: () => Get.back(),
+      child: RadioGroup<T>(
+        groupValue: value,
+        onChanged: (e) => Get.back(result: e),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (final e in contents.entries)
+            RadioListTile<T>(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.trailing,
+              title: Text(e.value.tr),
+              selected: e.key == value,
+              value: e.key,
             ),
-          ),
-        ],
+        ]),
       ),
-    );
-    return result;
+    ));
   }
 
   static Future<T?> showInformationHelpDialog<T>({
     required List<Widget> content,
     Widget? title,
     List<Widget>? actions,
-  }) async {
-    var result = await Get.dialog(
-      AlertDialog(
-        title: title ?? const Text("帮助"),
-        scrollable: true,
-        content: SingleChildScrollView(child: ListBody(children: content)),
-        actions: actions ??
-            [
-              TextButton(
-                onPressed: Get.back,
-                child: const Text("确定"),
-              ),
-            ],
-      ),
-    );
-    return result;
+  }) {
+    return showCouiDialog<T>(CouiDialog(
+      title: title ?? const Text('帮助'),
+      actions: actions,
+      onConfirm: actions == null ? () => Get.back() : null,
+      child: ListBody(children: content),
+    ));
   }
 
-  static Future showStatement() async {
-    var text = await rootBundle.loadString("assets/statement.txt");
-
-    var result = await showAlertDialog(
-      text,
-      selectable: true,
-      title: "免责声明",
-      confirm: "已阅读并同意",
-      cancel: "退出",
-    );
-    if (!result) {
-      exit(0);
-    }
+  static Future<void> showStatement() async {
+    final text = await rootBundle.loadString('assets/statement.txt');
+    await showMessageDialog(text, title: '免责声明', selectable: true, confirm: '知道了');
   }
 
-  static Future<T?> showMapOptionDialog<T>(
-    Map<T, String> contents,
-    T value, {
-    String title = '',
-  }) async {
-    var result = await Get.dialog(
-      SimpleDialog(
-        title: Text(title),
-        children: [
-          RadioGroup<T>(
-            groupValue: value,
-            onChanged: (e) {
-              Get.back(result: e);
-            },
-            child: Column(
-              children: contents.keys
-                  .map(
-                    (e) => RadioListTile<T>(
-                      title: Text((contents[e] ?? '-').tr),
-                      value: e,
-                    ),
-                  )
-                  .toList(),
+  static Future<bool> requestStatementConsent() async {
+    final text = await rootBundle.loadString('assets/statement.txt');
+    return await showCouiDialog<bool>(
+            CouiDialog(
+              title: const Text('免责声明'),
+              confirm: '已阅读并同意',
+              cancel: '退出',
+              onCancel: () => Get.back(result: false),
+              onConfirm: () => Get.back(result: true),
+              child: SelectableText(text),
             ),
-          ),
-        ],
-      ),
-    );
-    return result;
+            dismissible: false) ??
+        false;
   }
 
   static void checkUpdate({bool showMsg = false}) async {
@@ -544,50 +263,9 @@ class Utils {
       CommonRequest request = CommonRequest();
       var versionInfo = await request.checkUpdate();
       if (versionInfo.versionNum > currentVer) {
-        Get.dialog(
-          AlertDialog(
-            title: Text(
-              "发现新版本 ${versionInfo.version}",
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18),
-            ),
-            content: Text(
-              versionInfo.versionDesc,
-              style: const TextStyle(fontSize: 14, height: 1.4),
-            ),
-            actionsPadding: AppStyle.edgeInsetsH12,
-            actions: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed: () {
-                        Get.back();
-                      },
-                      child: const Text("取消"),
-                    ),
-                  ),
-                  AppStyle.hGap12,
-                  Expanded(
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        elevation: 0,
-                      ),
-                      onPressed: () {
-                        launchUrlString(
-                          versionInfo.downloadUrl,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      },
-                      child: const Text("更新"),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
+        if (await showAlertDialog(versionInfo.versionDesc, title: '发现新版本 ${versionInfo.version}', confirm: '更新')) {
+          await launchUrlString(versionInfo.downloadUrl, mode: LaunchMode.externalApplication);
+        }
       } else {
         if (showMsg) {
           SmartDialog.showToast("当前已经是最新版本了");
@@ -770,24 +448,4 @@ class Utils {
     var clamped = result.clamp(minSize, maxSize);
     return clamped.roundToDouble();
   }
-}
-
-class TextEditItem {
-  final String key;
-  final String value;
-  final String? label;
-  final String? hintText;
-  final TextValidate? validate;
-  final bool obscureText;
-  final TextInputType? keyboardType;
-
-  const TextEditItem({
-    required this.key,
-    this.value = '',
-    this.label,
-    this.hintText,
-    this.validate,
-    this.obscureText = false,
-    this.keyboardType,
-  });
 }

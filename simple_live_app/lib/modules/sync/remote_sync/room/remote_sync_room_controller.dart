@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:qr_flutter/qr_flutter.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/modules/sync/sync_qr_info.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
@@ -115,8 +113,8 @@ class RemoteSyncRoomController extends BaseController {
     _onShieldWordSubscription = signalR.onShieldWordStream.listen((data) {
       onReceiveShieldWord(data.$1, data.$2);
     });
-    _onBiliAccountSubscription = signalR.onBiliAccountStream.listen((data) {
-      onReceiveBiliAccount(data.$1, data.$2);
+    _onBiliAccountSubscription = signalR.onBiliAccountStream.listen((_) {
+      SmartDialog.showToast("暂不支持同步哔哩哔哩账号，请在本机登录");
     });
   }
 
@@ -130,7 +128,6 @@ class RemoteSyncRoomController extends BaseController {
         var user = FollowUser.fromJson(item);
         await DBService.instance.followBox.put(user.id, user);
       }
-      SmartDialog.showToast('已同步关注用户列表');
       EventBus.instance.emit(Constant.kUpdateFollow, 0);
       SmartDialog.showToast("已同步关注列表");
     } catch (e) {
@@ -175,19 +172,6 @@ class RemoteSyncRoomController extends BaseController {
         AppSettingsController.instance.addShieldList(item);
       }
       SmartDialog.showToast('已同步屏蔽词');
-    } catch (e) {
-      SmartDialog.showToast("同步失败:$e");
-      Log.logPrint(e);
-    }
-  }
-
-  void onReceiveBiliAccount(bool overlay, String data) async {
-    try {
-      var jsonBody = json.decode(data);
-      // var cookie = jsonBody['cookie'];
-      // BiliBiliAccountService.instance.setCookie(cookie);
-      // BiliBiliAccountService.instance.loadUserInfo();
-      SmartDialog.showToast('已同步哔哩哔哩账号');
     } catch (e) {
       SmartDialog.showToast("同步失败:$e");
       Log.logPrint(e);
@@ -294,63 +278,11 @@ class RemoteSyncRoomController extends BaseController {
     }
   }
 
-  void syncBiliAccount() async {
-    try {
-      if (roomUsers.length <= 1) {
-        SmartDialog.showToast("无设备连接");
-        return;
-      }
-      // if (!BiliBiliAccountService.instance.logined.value) {
-      //   SmartDialog.showToast("未登录哔哩哔哩");
-      //   return;
-      // }
-      SmartDialog.showLoading(msg: "发送中...");
-
-      var resp = await signalR.sendContent(
-        roomName: currentRoomId.value,
-        action: "SendBiliAccount",
-        overlay: true,
-        content: json.encode({
-          // "cookie": BiliBiliAccountService.instance.cookie,
-        }),
-      );
-      if (resp.isSuccess) {
-        SmartDialog.showToast("已发送哔哩哔哩账号");
-      } else {
-        SmartDialog.showToast("发送失败:${resp.message}");
-      }
-    } catch (e) {
-      SmartDialog.showToast("同步失败:$e");
-      Log.logPrint(e);
-    } finally {
-      SmartDialog.dismiss();
-    }
-  }
-
   void showQRInfo() {
     Utils.showBottomSheet(
-      title: "房间信息",
-      child: Column(
-        children: [
-          QrImageView(
-            data: currentRoomId.value,
-            version: QrVersions.auto,
-            backgroundColor: Colors.white,
-            padding: AppStyle.edgeInsetsA12,
-            size: 200,
-          ),
-          AppStyle.vGap24,
-          Text(
-            currentRoomId.value,
-            textAlign: TextAlign.center,
-            style: Get.textTheme.titleLarge,
-          ),
-          const Text(
-            "请使用其他Simple Live客户端扫描上方二维码\n建立连接后可选择需要同步的数据",
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
+      title: '房间信息',
+      wrapContent: true,
+      child: Obx(() => SyncQrInfo(data: currentRoomId.value, label: currentRoomId.value)),
     );
   }
 

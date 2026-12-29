@@ -8,10 +8,10 @@ class CategoryListController extends BasePageController<AppLiveCategory> {
   CategoryListController(this.site);
 
   @override
-  Future<List<AppLiveCategory>> getData(int page, int pageSize) async {
+  Future<PageData<AppLiveCategory>> getData(int page, int pageSize) async {
     var result = await site.liveSite.getCategories();
 
-    return result.map((e) => AppLiveCategory.fromLiveCategory(e)).toList();
+    return PageData(result.map(AppLiveCategory.fromLiveCategory).toList());
   }
 }
 

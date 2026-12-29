@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/widgets.dart';
 
 import 'package:get/get.dart';
@@ -64,8 +65,8 @@ class IndexedController extends GetxController {
   void showFirstRun() async {
     var settingsController = Get.find<AppSettingsController>();
     if (settingsController.firstRun) {
+      if (!await Utils.requestStatementConsent()) exit(0);
       settingsController.setNoFirstRun();
-      await Utils.showStatement();
       Utils.checkUpdate();
     }
   }

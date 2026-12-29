@@ -41,6 +41,7 @@ class CategoryController extends GetxController with GetSingleTickerProviderStat
   @override
   void onClose() {
     streamSubscription?.cancel();
+    tabController.dispose();
     super.onClose();
   }
 }

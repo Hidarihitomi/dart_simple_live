@@ -71,34 +71,34 @@ class FollowUserController extends BasePageController<FollowUser> {
   Future refreshData() async {
     await FollowService.instance.loadData();
     updateTagList();
-    super.refreshData();
+    await super.refreshData();
   }
 
   @override
-  Future<List<FollowUser>> getData(int page, int pageSize) async {
-    if (page > 1) {
-      return Future.value([]);
-    }
-    FollowService.instance.filterDataByTag(filterMode.value);
-    return FollowService.instance.curTagFollowList.value;
+  Future<PageData<FollowUser>> getData(int page, int pageSize) async {
+    return PageData(_filteredUsers());
+  }
+
+  List<FollowUser> _filteredUsers() {
+    final service = FollowService.instance;
+    service.filterDataByTag(filterMode.value, hideOffline: AppSettingsController.instance.hideOfflineFollow.value);
+    return service.curTagFollowList.toList();
   }
 
   void updateTagList() {
     userTagList.assignAll(FollowService.instance.followTagList);
-    tagList.value = tagList.take(3).toList();
-    for (var i in userTagList) {
-      if (!tagList.contains(i)) {
-        tagList.add(i);
-      }
-    }
+    final selected = filterMode.value;
+    tagList.assignAll([...tagList.take(3), ...userTagList]);
+    // Reordering changes the tag id. Renaming preserves its id.
+    filterMode.value = tagList.firstWhereOrNull((item) => item.id == selected.id) ??
+        tagList.firstWhereOrNull((item) => item.tag == selected.tag) ??
+        tagList.first;
   }
 
   // 数据清洗：不关心中间 data_flow，最终由filterData决定显示数据
   void filterData() {
-    bool hideOffline = AppSettingsController.instance.hideOfflineFollow.value;
-
-    FollowService.instance.filterDataByTag(filterMode.value, hideOffline: hideOffline);
-    list.assignAll(FollowService.instance.curTagFollowList);
+    list.assignAll(_filteredUsers());
+    pageEmpty.value = list.isEmpty;
   }
 
   // 用户自定义关注样式
@@ -161,120 +161,80 @@ class FollowUserController extends BasePageController<FollowUser> {
     await FollowService.instance.updateFollowUserTag(followUserTag);
   }
 
-  // 弹出底部菜单栏
-  void showBottomMenu(FollowUser item) {
-    Get.bottomSheet(
-      SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Remix.price_tag_3_line),
-              title: const Text('设置标签'),
-              onTap: () {
-                Get.back();
-                setFollowTagDialog(item);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Remix.information_line),
-              title: const Text('查看详情'),
-              onTap: () {
-                Get.back();
-                AppNavigator.toFollowInfo(item);
-              },
-            ),
-          ],
-        ),
+  Future<void> showBottomMenu(FollowUser item) async {
+    final setTag = await Utils.showBottomSheet<bool>(
+      title: item.userName,
+      wrapContent: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Remix.price_tag_3_line),
+            title: const Text('设置标签'),
+            onTap: () => Get.back(result: true),
+          ),
+          ListTile(
+            leading: const Icon(Remix.information_line),
+            title: const Text('查看详情'),
+            onTap: () => Get.back(result: false),
+          ),
+        ],
       ),
-      backgroundColor: Get.theme.cardColor,
     );
+    if (setTag == null || isClosed) return;
+    if (setTag) {
+      setFollowTagDialog(item);
+    } else {
+      AppNavigator.toFollowInfo(item);
+    }
   }
 
-  void setFollowTagDialog(FollowUser follow) {
-    /// 控制单选ui
-    List<FollowUserTag> copiedList = [
-      tagList.first,
-      ...tagList.skip(3),
-    ];
-    Rx<FollowUserTag> checkTag = tagList.indexOf(filterMode.value) < 3 ? copiedList.first.obs : filterMode.value.obs;
-    final ScrollController scrollController = ScrollController();
-    Get.dialog(
-      AlertDialog(
-        contentPadding: const EdgeInsets.all(16.0),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12.0),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 标题栏
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '设置标签',
-                  style: TextStyle(
-                    fontSize: 18,
-                  ),
+  Future<void> setFollowTagDialog(FollowUser follow) async {
+    final options = [tagList.first, ...tagList.skip(3)];
+    final initial = options.firstWhereOrNull((tag) => tag.tag == follow.tag) ?? options.first;
+    final selected = initial.obs;
+    final initialKey = GlobalKey();
+    final choices = Obx(() => RadioGroup<FollowUserTag>(
+          groupValue: selected.value,
+          onChanged: (value) {
+            if (value != null) selected.value = value;
+          },
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final tag in options)
+                RadioListTile<FollowUserTag>(
+                  key: tag == initial ? initialKey : null,
+                  title: Text(tag.tag),
+                  value: tag,
+                  selected: tag == selected.value,
+                  controlAffinity: ListTileControlAffinity.trailing,
                 ),
-                IconButton(
-                  icon: const Icon(
-                    Icons.check,
-                  ),
-                  onPressed: () {
-                    setFollowTag(follow, checkTag.value);
-                    Get.back();
-                  },
-                ),
-              ],
-            ),
-            const Divider(),
-            Obx(
-              () {
-                int selectedIndex = copiedList.indexOf(checkTag.value);
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (selectedIndex >= 0) {
-                    scrollController.animateTo(
-                      selectedIndex * 60.0, // 假设每项高度为 60
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeInOut,
-                    );
-                  }
-                });
-                return SizedBox(
-                  height: 300,
-                  width: 300,
-                  child: RadioGroup<FollowUserTag>(
-                    groupValue: checkTag.value,
-                    onChanged: (value) {
-                      checkTag.value = value!;
-                    },
-                    child: ListView.builder(
-                      controller: scrollController,
-                      itemCount: copiedList.length,
-                      itemBuilder: (context, index) {
-                        var tagItem = copiedList[index];
-                        return Container(
-                          decoration: BoxDecoration(
-                            border: Border(
-                              bottom: BorderSide(color: Colors.grey.shade300, width: 1.0),
-                            ),
-                          ),
-                          child: RadioListTile<FollowUserTag>(
-                            title: Text(tagItem.tag),
-                            value: tagItem,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
-      ),
+            ],
+          ),
+        ));
+    final actions = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(children: [
+        Expanded(child: TextButton(onPressed: () => Get.back(), child: const Text('取消'))),
+        const SizedBox(width: 8),
+        Expanded(child: FilledButton(onPressed: () => Get.back(result: selected.value), child: const Text('确定'))),
+      ]),
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = initialKey.currentContext;
+      if (context != null) Scrollable.ensureVisible(context, alignment: .5);
+    });
+    final result = await Utils.showBottomSheet<FollowUserTag>(
+      title: '设置标签',
+      child: LayoutBuilder(builder: (context, constraints) {
+        if (constraints.maxHeight < 112) {
+          return SingleChildScrollView(child: Column(children: [choices, actions]));
+        }
+        return Column(children: [Expanded(child: SingleChildScrollView(child: choices)), actions]);
+      }),
+    );
+    if (result != null && !isClosed && result.tag != follow.tag) setFollowTag(follow, result);
   }
 
   @override

@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:simple_live_app/app/utils/dynamic_filter.dart';
+import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
 import 'package:simple_live_app/models/db/follow_snapshot.dart';
 
 part 'follow_user.g.dart';
@@ -14,16 +15,25 @@ class FollowUser implements Mappable {
     required this.userName,
     required this.face,
     required this.addTime,
-    this.watchDuration = "00:00:00",
+    String? watchDuration,
     this.tag = "全部",
     this.remark = "",
     this.romanName = "",
     this.syncDuration = 0,
-    this.watchDurationSec = 0,
+    int? watchDurationSec,
     this.deleted = false,
     this.updateTime = 0,
     this.lastWatchTime = 0,
-  });
+  }) : watchDurationSec = watchDurationSec ?? _legacySeconds(watchDuration);
+
+  static int _legacySeconds(String? value) {
+    if (value == null || value.isEmpty) return 0;
+    try {
+      return value.toDuration().inSeconds;
+    } on FormatException {
+      return 0;
+    }
+  }
 
   ///id=siteId_roomId
   @HiveField(0)
@@ -44,9 +54,9 @@ class FollowUser implements Mappable {
   @HiveField(5)
   DateTime addTime;
 
-  @Deprecated('Use watchDurationSec instead')
+  /// 兼容旧版 Hive、备份和筛选。只在缺少秒数时读取旧值，写出时始终使用当前秒数。
   @HiveField(6)
-  String? watchDuration; // "00:00:00"
+  String get watchDuration => Duration(seconds: watchDurationSec).toHMSString().padLeft(8, '0');
 
   @HiveField(7)
   String tag;
@@ -60,7 +70,7 @@ class FollowUser implements Mappable {
   @HiveField(10, defaultValue: 0)
   int syncDuration; // 需要同步增加的观看时长
 
-  @HiveField(11, defaultValue: 0)
+  @HiveField(11)
   int watchDurationSec; // watchDuration -> sec easy to calculate
 
   /// 墓碑标记：true表示已取消关注
@@ -94,12 +104,12 @@ class FollowUser implements Mappable {
         userName: json['userName'],
         face: json['face'],
         addTime: DateTime.parse(json['addTime']),
-        watchDuration: json["watchDuration"] ?? "00:00:00",
+        watchDuration: json["watchDuration"],
         tag: json["tag"] ?? "全部",
         remark: json["remark"] ?? "",
         romanName: json["romanName"] ?? "",
         syncDuration: json["syncDuration"] ?? 0,
-        watchDurationSec: json["watchDurationSec"] ?? 0,
+        watchDurationSec: json["watchDurationSec"],
         deleted: json["deleted"] ?? false,
         updateTime: json["updateTime"] ?? 0,
         lastWatchTime: json["lastWatchTime"] ?? 0,
@@ -112,7 +122,7 @@ class FollowUser implements Mappable {
         'userName': userName,
         'face': face,
         'addTime': addTime.toString(),
-        "watchDuration": watchDuration ?? "00:00:00",
+        "watchDuration": watchDuration,
         "tag": tag,
         "remark": remark,
         "romanName": romanName,

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 
 class SettingsNumber extends StatelessWidget {
   final String title;
@@ -11,6 +12,7 @@ class SettingsNumber extends StatelessWidget {
   final int min;
   final int max;
   final String? displayValue;
+  final String Function(int)? valueFormatter;
   final Function(int)? onChanged;
   const SettingsNumber(
       {required this.title,
@@ -22,134 +24,87 @@ class SettingsNumber extends StatelessWidget {
       this.min = 0,
       this.unit = '',
       this.displayValue,
+      this.valueFormatter,
       super.key});
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      visualDensity: VisualDensity.compact,
-      title: Text(
-        title,
-        style: Get.textTheme.bodyLarge,
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: AppStyle.radius8,
-      ),
-      subtitle: subtitle == null
-          ? null
-          : Text(
-              subtitle!,
-              style: Get.textTheme.bodySmall!.copyWith(color: Colors.grey),
-            ),
-      contentPadding: AppStyle.edgeInsetsL16.copyWith(right: 12),
-      trailing: Container(
-        decoration: BoxDecoration(
-          color: Colors.grey.withAlpha(25),
-          borderRadius: AppStyle.radius24,
-        ),
-        height: 36,
+    final theme = Theme.of(context);
+    return SettingsAction(
+      title: title,
+      subtitle: subtitle,
+      trailing: Material(
+        shape: const StadiumBorder(),
+        color: theme.colorScheme.surfaceContainerHigh,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             IconButton(
-              padding: AppStyle.edgeInsetsA4,
-              constraints: const BoxConstraints(
-                minHeight: 32,
-              ),
-              onPressed: () {
-                int newValue = value - step;
-                if (newValue < min) {
-                  newValue = min;
-                }
-                onChanged?.call(newValue);
-              },
-              icon: Icon(
-                Icons.remove,
-                color: Get.textTheme.bodyMedium!.color!.withAlpha(150),
-              ),
+              tooltip: '减小$title',
+              iconSize: 19,
+              onPressed: value <= min ? null : () => onChanged?.call((value - step).clamp(min, max)),
+              icon: const Icon(Icons.remove_rounded),
             ),
-            Text(
-              displayValue ?? "$value$unit",
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium!.copyWith(color: Colors.grey),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 32),
+                child: Text(
+                  _format(value),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
             ),
             IconButton(
-              padding: AppStyle.edgeInsetsA4,
-              constraints: const BoxConstraints(
-                minHeight: 32,
-              ),
-              onPressed: () {
-                int newValue = value + step;
-                if (newValue > max) {
-                  newValue = max;
-                }
-                onChanged?.call(newValue);
-              },
-              icon: Icon(
-                Icons.add,
-                color: Get.textTheme.bodyMedium!.color!.withAlpha(150),
-              ),
+              tooltip: '增大$title',
+              iconSize: 19,
+              onPressed: value >= max ? null : () => onChanged?.call((value + step).clamp(min, max)),
+              icon: const Icon(Icons.add_rounded),
             ),
           ],
         ),
       ),
-      onTap: () => openSilder(context),
+      onTap: () => _openSlider(context),
     );
   }
 
-  void openSilder(BuildContext context) {
-    var newValue = value.obs;
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      useSafeArea: true, //useSafeArea似乎无效
-      builder: (_) => SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: AppStyle.edgeInsetsH16,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    title,
-                    style: Get.textTheme.titleMedium,
-                  ),
-                  Obx(
-                    () => Text(
-                      "${newValue.value}$unit",
-                      style: Get.textTheme.titleMedium,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Obx(
-              () => Slider(
+  String _format(int number) =>
+      valueFormatter?.call(number) ?? (number == value ? displayValue : null) ?? '$number$unit';
+
+  Future<void> _openSlider(BuildContext context) async {
+    final newValue = value.clamp(min, max).obs;
+    final theme = Theme.of(context);
+    final result = await showCouiBottomSheet<int>(
+      context,
+      title: title,
+      wrapContent: true,
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: Builder(
+            builder: (sheetContext) => FilledButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(newValue.value),
+                  child: const Text('确定'),
+                )),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Obx(() => Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(_format(newValue.value),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleLarge
+                      ?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w600)),
+              Slider(
                 value: newValue.value.toDouble(),
                 min: min.toDouble(),
                 max: max.toDouble(),
-                onChanged: (e) {
-                  newValue.value = e.toInt();
-                },
+                // 加减按钮按 step 调整，拖动和无障碍操作始终可以精调到整数。
+                divisions: max > min ? max - min : null,
+                semanticFormatterCallback: (number) => _format(number.round()),
+                onChanged: (number) => newValue.value = number.round().clamp(min, max),
               ),
-            ),
-            Padding(
-              padding: AppStyle.edgeInsetsH16,
-              child: TextButton(
-                onPressed: () {
-                  onChanged?.call(newValue.value);
-                  Get.back();
-                },
-                child: const Text("确定"),
-              ),
-            ),
-          ],
-        ),
+            ])),
       ),
     );
+    if (result != null && context.mounted) onChanged?.call(result);
   }
 }

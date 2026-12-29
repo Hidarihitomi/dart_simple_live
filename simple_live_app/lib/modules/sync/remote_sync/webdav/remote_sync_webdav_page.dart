@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/remote_sync_webdav_controller.dart';
 import 'package:simple_live_app/routes/route_path.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 
 class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
@@ -14,31 +15,38 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("WebDAV同步"),
+        title: const Text("WebDAV 同步"),
+        actions: [
+          Obx(() => controller.notLogin.value
+              ? const SizedBox.shrink()
+              : IconButton(
+                  tooltip: '同步选项',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: showSetting,
+                ))
+        ],
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
           SettingsCard(
             child: Obx(
               () => Column(
                 children: controller.notLogin.value
                     ? [
-                        ListTile(
-                          title: const Text("点击登录"),
+                        SettingsAction(
+                          title: "点击登录",
                           leading: const Icon(Icons.login),
-                          subtitle: const Text("登录后可以同步您的所有数据"),
-                          trailing: const Icon(Icons.chevron_right),
+                          subtitle: "登录后可以同步您的所有数据",
                           onTap: () {
                             Get.toNamed(RoutePath.kRemoteSyncWebDavConfig);
                           },
                         ),
                       ]
                     : [
-                        ListTile(
-                          title: const Text("已登录"),
+                        SettingsAction(
+                          title: "已登录",
                           leading: const Icon(Icons.cloud_circle_outlined),
-                          subtitle: Text(controller.user.value),
+                          subtitle: controller.user.value,
                           trailing: const Icon(Icons.logout),
                           onTap: () {
                             controller.onLogout();
@@ -46,50 +54,37 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
                         ),
                         AppStyle.divider,
                         Obx(
-                          () => ListTile(
-                            title: const Text("云端备份目录"),
+                          () => SettingsAction(
+                            title: "云端备份目录",
                             leading: const Icon(Icons.drive_folder_upload),
-                            subtitle: Text(controller.webDavBackupDirectory.value),
-                            trailing: const Icon(Icons.chevron_right),
+                            subtitle: controller.webDavBackupDirectory.value,
                             onTap: _showEditBackupDirectory,
                           ),
                         ),
                         AppStyle.divider,
-                        ListTile(
-                          title: const Text("上传到云端"),
-                          subtitle: Text("上次上传：${controller.lastUploadTime}"),
+                        SettingsAction(
+                          title: "上传到云端",
+                          subtitle: "上次上传：${controller.lastUploadTime}",
                           leading: const Icon(Icons.cloud_upload_outlined),
-                          trailing: const Icon(Icons.chevron_right),
                           onTap: () {
                             controller.doWebDAVUpload();
                           },
                         ),
                         AppStyle.divider,
-                        ListTile(
-                          title: const Text("恢复到本地"),
-                          subtitle: Text("上次恢复：${controller.lastRecoverTime}"),
+                        SettingsAction(
+                          title: "恢复到本地",
+                          subtitle: "上次恢复：${controller.lastRecoverTime}",
                           leading: const Icon(Icons.cloud_download_outlined),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.settings),
-                                onPressed: showSetting,
-                              ),
-                              const Icon(Icons.chevron_right),
-                            ],
-                          ),
                           onTap: () {
                             controller.doWebDAVRecovery();
                           },
                           onLongPress: showSetting,
                         ),
                         AppStyle.divider,
-                        ListTile(
-                          title: const Text("双向同步数据"),
-                          subtitle: Text("上次同步：${controller.lastRecoverTime}"),
+                        SettingsAction(
+                          title: "双向同步数据",
+                          subtitle: "上次同步：${controller.lastRecoverTime}",
                           leading: const Icon(Icons.cloud_sync_outlined),
-                          trailing: const Icon(Icons.chevron_right),
                           onTap: () {
                             controller.doWebDAVBidirectional();
                           },
@@ -107,6 +102,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
   void showSetting() {
     Utils.showBottomSheet(
       title: '同步选项',
+      wrapContent: true,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

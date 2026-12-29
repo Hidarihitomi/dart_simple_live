@@ -1,7 +1,7 @@
-import 'dart:io';
-
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/app/constant.dart';
+import 'package:simple_live_app/modules/mine/account/web_login/login_spec.dart';
 import 'package:simple_live_app/models/db/account.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/sync_client_info_model.dart';
@@ -26,22 +26,19 @@ class AppNavigator {
     });
   }
 
-  static Future toQRCoreLogin({required Account account}) async {
-    Get.toNamed(RoutePath.kAccountQRLogin, arguments: account);
-  }
-
-  /// 跳转至哔哩哔哩网页登录
-  static Future toBiliBiliWebLogin({required Account account}) async {
-    Get.toNamed(RoutePath.kBiliBiliWebLogin, arguments: account);
-  }
-
-  /// 跳转至哔哩哔哩登录
-  static Future toBiliBiliLogin() async {
-    if (Platform.isAndroid || Platform.isIOS) {
-      await Get.toNamed(RoutePath.kBiliBiliWebLogin);
-    } else {
-      await Get.toNamed(RoutePath.kBiliBiliQRLogin);
+  static Future<bool> toQRCoreLogin({required Account account}) async {
+    if (account.siteId == Constant.kDouyin) {
+      return toAccountWebLogin(account: account, qrMode: true);
     }
+    if (!LoginSpec.platforms.containsKey(account.siteId)) return false;
+    return await Get.toNamed(RoutePath.kAccountQRLogin, arguments: account.copyWith(credential: '')) == true;
+  }
+
+  static Future<bool> toAccountWebLogin({required Account account, bool qrMode = false}) async {
+    final site = LoginSpec.platforms[account.siteId];
+    if (site == null) return false;
+    final request = WebLoginRequest(account.copyWith(credential: ''), qrMode: qrMode && site.isDouyin);
+    return await Get.toNamed(RoutePath.kAccountWebLogin, arguments: request) == true;
   }
 
   /// 跳转至同步设备

@@ -132,7 +132,7 @@ class Account {
         'userName: $userName, '
         'avatar: $avatar, '
         'uid: $uid, '
-        'credential: $credential, '
+        'credential: [已隐藏], '
         'isActive: $isActive, '
         'createdAt: $createdAt, '
         'updatedAt: $updatedAt, '

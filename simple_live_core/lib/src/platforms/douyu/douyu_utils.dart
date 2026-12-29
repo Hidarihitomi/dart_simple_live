@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show ResponseType;
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/common/parse_cookie.dart';
 
 class DouyuUtils {
   // params
-  static String _did = '10000000000000000000000000001501';
+  static const _defaultDid = '10000000000000000000000000001501';
+  static String _did = _defaultDid;
+  static int _accountVersion = 0;
 
   static final int _encCacheTTL = 5 * 60;
 
@@ -32,14 +35,12 @@ class DouyuUtils {
     }
     var res = {
       'accept': '*/*',
-      'accept-encoding': 'gzip, deflate, br, zstd',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6,zh-Hans;q=0.5',
       'origin': douyuOrigin,
       'referer': referer,
       "content-type": "application/x-www-form-urlencoded",
       'user-agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43',
-      'cookie': 'dy_did=$_did; acf_did=$_did',
     };
     if (cookie.isNotEmpty) {
       res['cookie'] = cookie;
@@ -47,8 +48,10 @@ class DouyuUtils {
     return res;
   }
 
-  static void setDyDid(String dy_did) {
-    _did = dy_did;
+  static void setDyDid(String? did) {
+    _accountVersion++;
+    _did = did ?? _defaultDid;
+    _encKey = {};
   }
 
   static Future<String> refreshCookie({String did = '', String ltp0 = '', String cookie = ''}) async {
@@ -65,16 +68,17 @@ class DouyuUtils {
 
       final resp = await HttpClient.instance.getResponse(
         _apiDouyuPassport,
+        followRedirects: false,
         queryParameters: query,
         header: requestHeader(cookie: 'dy_did=$did;LTP0=$ltp0'),
       );
+      if (resp.statusCode != 200) return '';
       cookie = (resp.headers['set-cookie'] ?? const <String>[])
           .map((raw) => raw.split(';').first.trim())
           .where((s) => s.contains('='))
           .join('; ');
       // check again
       cookie = _isCookieExpired(cookie) ? '' : cookie;
-      _did = did;
     }
     return cookie;
   }
@@ -114,13 +118,18 @@ class DouyuUtils {
     if (_encKeyCheck()) {
       return;
     }
-    var res = await HttpClient.instance.getJson(
+    final version = _accountVersion;
+    final response = await HttpClient.instance.getResponse(
       _apiDouyuEnc,
+      followRedirects: false,
+      responseType: ResponseType.json,
       queryParameters: {
         "did": _did,
       },
       header: requestHeader(cookie: cookie),
     );
+    if (version != _accountVersion || response.statusCode != 200) throw StateError('斗鱼播放请求已失效');
+    final res = response.data;
     res['data']?["expire_at"] = DateTime.now().millisecondsSinceEpoch ~/ 1000 + _encCacheTTL;
     _encKey = res['data'];
   }

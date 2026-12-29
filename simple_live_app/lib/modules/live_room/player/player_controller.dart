@@ -23,6 +23,8 @@ import 'package:simple_live_app/app/custom_throttle.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/danmaku/danmaku_emoticon.dart';
+import 'package:simple_live_app/modules/live_room/player/playback_recovery.dart';
+import 'package:simple_live_app/modules/live_room/player/player_info_panel.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
@@ -239,7 +241,7 @@ mixin PlayerStateMixin on PlayerMixin {
 }
 mixin PlayerDanmakuMixin on PlayerStateMixin {
   /// 弹幕控制器
-  late DanmakuController? danmakuController;
+  DanmakuController? danmakuController;
 
   void initDanmakuController(DanmakuController e) {
     danmakuController = e;
@@ -324,7 +326,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       overlays: SystemUiOverlay.values,
     );
 
-    await setPortraitOrientation();
+    if (Platform.isIOS) await setPortraitOrientation();
     if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
       // 亮度重置,桌面平台可能会报错,暂时不处理桌面平台的亮度
       try {
@@ -343,10 +345,8 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     if (Platform.isAndroid || Platform.isIOS) {
       //全屏
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      if (!isVertical.value) {
-        //横屏
-        setLandscapeOrientation();
-      }
+      // Android 的感应方向由全屏组件管理，不按视频比例锁定。
+      if (Platform.isIOS && !isVertical.value) setLandscapeOrientation();
     } else {
       // todo: animation isn't smooth...
       // fix: pip->full->normal bug
@@ -370,7 +370,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     SmartDialog.dismiss();
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge, overlays: SystemUiOverlay.values);
-      setPortraitOrientation();
+      if (Platform.isIOS) setPortraitOrientation();
     } else {
       // 退回原来的大小
       if (windowMaxState.value) await windowManager.maximize();
@@ -386,8 +386,8 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       windowManager.setTitleBarStyle(TitleBarStyle.normal);
       await WindowService.instance.danmakuFontClamped();
     }
+    lockControlsState.value = false;
     fullScreenState.value = false;
-    //danmakuController?.clear();
   }
 
   Size? _lastWindowSize;
@@ -429,6 +429,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   ///退出小窗模式()
   void exitSmallWindow() {
     if (!(Platform.isAndroid || Platform.isIOS)) {
+      lockControlsState.value = false;
       fullScreenState.value = false;
       smallWindowState.value = false;
       WindowService.instance.isPIP = smallWindowState.value;
@@ -600,7 +601,7 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
 
   /// 双击全屏/退出全屏
   void onDoubleTap(TapDownDetails details) {
-    if (lockControlsState.value) {
+    if (fullScreenState.value && lockControlsState.value) {
       return;
     }
     if (fullScreenState.value) {
@@ -615,92 +616,64 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
   var _currentVolume = 0.0;
   var _currentBrightness = 1.0;
   var verStartPosition = 0.0;
+  double _dragRange = 1;
 
   DelayedThrottle? throttle;
 
   /// 竖向手势开始
-  void onVerticalDragStart(DragStartDetails details) async {
-    if (lockControlsState.value && fullScreenState.value) {
-      return;
-    }
-    if (AppSettingsController.instance.verticalDragLock.value) {
-      return;
-    }
-    final dy = details.globalPosition.dy;
-    // 开始位置必须是中间2/4的位置
-    if (dy < Get.height * 0.25 || dy > Get.height * 0.75) {
-      return;
-    }
-
-    verStartPosition = dy;
-    leftVerticalDrag = details.globalPosition.dx < Get.width / 2;
-
-    throttle = DelayedThrottle(200);
-
+  void onVerticalDragStart(DragStartDetails details, Size playerSize) async {
+    if (lockControlsState.value && fullScreenState.value) return;
+    if (AppSettingsController.instance.verticalDragLock.value || playerSize.isEmpty) return;
+    // 横屏聊天侧栏和竖屏标题栏都不属于视频的手势区域。
+    final position = details.localPosition;
+    if (position.dy < playerSize.height * .25 || position.dy > playerSize.height * .75) return;
+    verStartPosition = position.dy;
+    leftVerticalDrag = position.dx < playerSize.width / 2;
+    _dragRange = playerSize.height / 2;
+    lastVolume = -1;
+    final gesture = throttle = DelayedThrottle(200);
     verticalDragging = true;
-    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      final initial =
+          leftVerticalDrag ? await ScreenBrightnessPlatform.instance.application : await volumeController.getVolume();
+      if (throttle != gesture) return;
+      if (leftVerticalDrag) {
+        _currentBrightness = initial;
+      } else {
+        _currentVolume = initial;
+      }
+      gestureTipText.value = '${leftVerticalDrag ? "亮度" : "音量"} ${(initial * 100).round()}%';
       showGestureTip.value = true;
-    }
-    if (Platform.isAndroid || Platform.isIOS) {
-      _currentVolume = await volumeController.getVolume();
-    }
-    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
-      _currentBrightness = await ScreenBrightnessPlatform.instance.application;
+    } catch (e) {
+      if (throttle == gesture) cancelVerticalDrag();
+      Log.logPrint(e);
     }
   }
 
-  /// 竖向手势更新
-  void onVerticalDragUpdate(DragUpdateDetails e) async {
-    if (lockControlsState.value && fullScreenState.value) {
+  void onVerticalDragUpdate(DragUpdateDetails e) {
+    if (!verticalDragging || !showGestureTip.value) return;
+    if ((lockControlsState.value && fullScreenState.value) || AppSettingsController.instance.verticalDragLock.value) {
+      cancelVerticalDrag();
       return;
     }
-    // todo: lockControls 可以临时解锁，滑动结束后再次上锁，让ai来做这些简单的工作
-    if (AppSettingsController.instance.verticalDragLock.value) {
-      return;
-    }
-    if (verticalDragging == false) return;
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      return;
-    }
-    //String text = "";
-    //double value = 0.0;
-
-    Log.logPrint("$verStartPosition/${e.globalPosition.dy}");
-
     if (leftVerticalDrag) {
-      setGestureBrightness(e.globalPosition.dy);
+      setGestureBrightness(e.localPosition.dy);
     } else {
-      setGestureVolume(e.globalPosition.dy);
+      setGestureVolume(e.localPosition.dy);
     }
   }
 
-  int lastVolume = -1; // it's ok to be -1
+  int lastVolume = -1;
+
+  double _gestureValue(double initial, double dy) => (initial + (verStartPosition - dy) / _dragRange).clamp(0.0, 1.0);
 
   void setGestureVolume(double dy) {
-    double value = 0.0;
-    double seek;
-    if (dy > verStartPosition) {
-      value = ((dy - verStartPosition) / (Get.height * 0.5));
-
-      seek = _currentVolume - value;
-      if (seek < 0) {
-        seek = 0;
-      }
-    } else {
-      value = ((dy - verStartPosition) / (Get.height * 0.5));
-      seek = value.abs() + _currentVolume;
-      if (seek > 1) {
-        seek = 1;
-      }
-    }
-    int volume = _convertVolume((seek * 100).round());
-    if (volume == lastVolume) {
-      return;
-    }
+    final volume = _convertVolume((_gestureValue(_currentVolume, dy) * 100).round());
+    if (volume == lastVolume) return;
     lastVolume = volume;
-    // update UI outside throttle to make it more fluent
-    gestureTipText.value = "音量 $volume%";
-    throttle?.invoke(() async => await _realSetVolume(volume));
+    gestureTipText.value = '音量 $volume%';
+    throttle?.invoke(() => _realSetVolume(volume));
   }
 
   // 0 to 100, 5 step each
@@ -714,39 +687,14 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
   }
 
   void setGestureBrightness(double dy) {
-    double value = 0.0;
-    if (dy > verStartPosition) {
-      value = ((dy - verStartPosition) / (Get.height * 0.5));
-
-      var seek = _currentBrightness - value;
-      if (seek < 0) {
-        seek = 0;
-      }
-      ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(seek);
-
-      gestureTipText.value = "亮度 ${(seek * 100).toInt()}%";
-      Log.logPrint(value);
-    } else {
-      value = ((dy - verStartPosition) / (Get.height * 0.5));
-      var seek = value.abs() + _currentBrightness;
-      if (seek > 1) {
-        seek = 1;
-      }
-
-      ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(seek);
-      gestureTipText.value = "亮度 ${(seek * 100).toInt()}%";
-      Log.logPrint(value);
-    }
+    final seek = _gestureValue(_currentBrightness, dy);
+    ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(seek);
+    gestureTipText.value = '亮度 ${(seek * 100).round()}%';
   }
 
-  /// 竖向手势完成
-  void onVerticalDragEnd(DragEndDetails details) async {
-    if (lockControlsState.value && fullScreenState.value) {
-      return;
-    }
-    if (AppSettingsController.instance.verticalDragLock.value) {
-      return;
-    }
+  void onVerticalDragEnd(DragEndDetails details) => cancelVerticalDrag();
+
+  void cancelVerticalDrag() {
     throttle = null;
     verticalDragging = false;
     leftVerticalDrag = false;
@@ -775,13 +723,12 @@ class PlayerController extends BaseController
 
   void initStream() {
     _errorSubscription = player.stream.error.listen((event) {
-      Log.d("播放器错误：$event");
+      Log.d("播放器报告错误");
       // 跳过无音频输出的错误
       // Could not open/initialize audio device -> no sound.
       if (event.contains('no sound.')) {
         return;
       }
-      //SmartDialog.showToast(event);
       mediaError(event);
     });
 
@@ -798,7 +745,12 @@ class PlayerController extends BaseController
       }
     });
     _logSubscription = player.stream.log.listen((event) {
-      Log.d("播放器日志：$event");
+      // media_kit 只转发 ffmpeg 的 tcp 错误，HTTP 状态可能仅出现在日志流中。
+      if (event.prefix == 'ffmpeg' &&
+          !event.text.startsWith('tcp:') &&
+          PlaybackFailure.classify(event.text) != PlaybackFailure.other) {
+        mediaError(event.text);
+      }
     });
     _widthSubscription = player.stream.width.listen((event) {
       Log.d('width:$event  W:${(player.state.width)}  H:${(player.state.height)}');
@@ -806,7 +758,8 @@ class PlayerController extends BaseController
         return;
       } else {
         // 可获取直播流size时且不为全屏模式时判断是否进入全屏模式
-        isVertical.value = player.state.height! > player.state.width!;
+        final height = player.state.height;
+        if (height != null) isVertical.value = height > player.state.width!;
         if (AppSettingsController.instance.autoFullScreen.value && !fullScreenState.value) {
           enterFullScreen();
         }
@@ -853,101 +806,13 @@ class PlayerController extends BaseController
 
   void showDebugInfo() {
     Utils.showBottomSheet(
-      title: "播放信息",
-      child: ListView(
-        children: [
-          Obx(() => SwitchListTile(
-              title: const Text("OSD 显示"), value: showOSDStats.value, onChanged: (value) => toggleOSDStats())),
-          ListTile(
-            title: const Text("Resolution"),
-            subtitle: Text('${player.state.width}x${player.state.height}'),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "Resolution\n${player.state.width}x${player.state.height}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("VideoParams"),
-            subtitle: Text(player.state.videoParams.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "VideoParams\n${player.state.videoParams}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("AudioParams"),
-            subtitle: Text(player.state.audioParams.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "AudioParams\n${player.state.audioParams}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("Media"),
-            subtitle: Text(player.state.playlist.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "Media\n${player.state.playlist}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("AudioTrack"),
-            subtitle: Text(player.state.track.audio.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "AudioTrack\n${player.state.track.audio}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("VideoTrack"),
-            subtitle: Text(player.state.track.video.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "VideoTrack\n${player.state.track.audio}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("AudioBitrate"),
-            subtitle: Text(player.state.audioBitrate.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "AudioBitrate\n${player.state.audioBitrate}",
-                ),
-              );
-            },
-          ),
-          ListTile(
-            title: const Text("Volume"),
-            subtitle: Text(player.state.volume.toString()),
-            onTap: () {
-              Clipboard.setData(
-                ClipboardData(
-                  text: "Volume\n${player.state.volume}",
-                ),
-              );
-            },
-          ),
-        ],
-      ),
+      title: '播放信息',
+      child: Obx(() => PlayerInfoPanel(
+            state: player.state,
+            osd: showOSDStats.value,
+            toggleOsd: toggleOSDStats,
+            onCopy: Utils.copyToClipboard,
+          )),
     );
   }
 
@@ -957,6 +822,8 @@ class PlayerController extends BaseController
     if (smallWindowState.value) {
       exitSmallWindow();
     }
+    cancelVerticalDrag();
+    hideControlsTimer?.cancel();
     disposeStream();
     disposeDanmakuController();
     await resetSystem();

@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/mine/history/history_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_app/widgets/coui/coui_surface.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
 
@@ -13,89 +14,76 @@ class HistoryPage extends GetView<HistoryController> {
 
   @override
   Widget build(BuildContext context) {
-    var rowCount = MediaQuery.of(context).size.width ~/ 500;
-    if (rowCount < 1) rowCount = 1;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Scaffold(
       appBar: AppBar(
         title: const Text("观看记录"),
         actions: [
-          TextButton.icon(
-            onPressed: controller.clean,
-            icon: const Icon(Icons.delete_outline),
-            label: const Text("清空"),
-          ),
+          Obx(() => TextButton.icon(
+                onPressed: controller.list.isEmpty ? null : controller.clean,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text("清空"),
+              )),
         ],
       ),
       body: PageGridView(
-        crossAxisSpacing: 12,
-        crossAxisCount: rowCount,
+        preferredItemWidth: 460,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
         pageController: controller,
         firstRefresh: true,
         itemBuilder: (_, i) {
           var item = controller.list[i];
-          var site = Sites.allSites[item.siteId]!;
+          final site = Sites.allSites[item.siteId];
           return Dismissible(
             key: ValueKey(item.id),
             direction: DismissDirection.endToStart,
-            background: Container(
-              color: Colors.red,
+            background: CouiSurface(
+              color: colors.error,
               padding: AppStyle.edgeInsetsA12,
-              alignment: Alignment.centerRight,
-              child: const Icon(
-                Icons.delete,
-                color: Colors.white,
-              ),
+              child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Icon(Icons.delete_outline_rounded, color: colors.onError)),
             ),
-            confirmDismiss: (direction) async {
-              return await Utils.showAlertDialog("确定要删除此记录吗?", title: "删除记录");
-            },
-            onDismissed: (_) {
-              controller.removeItem(item);
-            },
-            child: ListTile(
-              leading: NetImage(
-                item.face,
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-              ),
-              title: Text(item.userName),
-              subtitle: Row(
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Image.asset(
-                          site.logo,
-                          width: 20,
-                        ),
+            confirmDismiss: (_) => controller.confirmDelete(item),
+            onDismissed: (_) => controller.removeItem(item),
+            child: CouiSurface(
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                leading: NetImage(
+                  item.face,
+                  width: 48,
+                  height: 48,
+                  borderRadius: 24,
+                ),
+                title: Text(item.userName.isEmpty ? item.roomId : item.userName,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: DefaultTextStyle(
+                  style: theme.textTheme.bodySmall!.copyWith(color: colors.onSurfaceVariant),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 2,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (site == null)
+                          const Icon(Icons.link_off_rounded, size: 16)
+                        else
+                          Image.asset(site.logo, width: 16),
                         AppStyle.hGap4,
-                        Text(
-                          site.name,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey,
-                          ),
-                        ),
-                      ],
-                    ),
+                        Flexible(child: Text(site?.name ?? '平台已不可用', overflow: TextOverflow.ellipsis)),
+                      ]),
+                      Text(Utils.parseTime(item.updateTime)),
+                    ],
                   ),
-                  Text(
-                    Utils.parseTime(item.updateTime),
-                    style: const TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                ],
+                ),
+                onTap: site == null ? null : () => AppNavigator.toLiveRoomDetail(site: site, roomId: item.roomId),
+                onLongPress: () async {
+                  final history = controller;
+                  if (await history.confirmDelete(item)) history.removeItem(item);
+                },
               ),
-              onTap: () {
-                AppNavigator.toLiveRoomDetail(site: site, roomId: item.roomId);
-              },
-              onLongPress: () async {
-                var result = await Utils.showAlertDialog("确定要删除此记录吗?", title: "删除记录");
-                if (!result) {
-                  return;
-                }
-                controller.removeItem(item);
-              },
             ),
           );
         },

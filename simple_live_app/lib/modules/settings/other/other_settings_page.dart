@@ -7,6 +7,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/settings/other/other_settings_controller.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
@@ -21,46 +22,24 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
       appBar: AppBar(
         title: const Text("其他设置"),
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
+          const SettingsHeading('配置管理', first: true),
           SettingsCard(
-            child: Padding(
-              padding: AppStyle.edgeInsetsA4,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextButton.icon(
-                      onPressed: controller.exportConfig,
-                      label: const Text("导出配置"),
-                      icon: const Icon(Remix.export_line),
-                    ),
-                  ),
-                  Expanded(
-                    child: TextButton.icon(
-                      onPressed: controller.importConfig,
-                      label: const Text("导入配置"),
-                      icon: const Icon(Remix.import_line),
-                    ),
-                  ),
-                  Expanded(
-                    child: TextButton.icon(
-                      onPressed: controller.resetDefaultConfig,
-                      label: const Text("重置配置"),
-                      icon: const Icon(Remix.restart_line),
-                    ),
-                  ),
-                ],
-              ),
+            child: Column(
+              children: [
+                SettingsAction(title: '导出配置', leading: const Icon(Remix.export_line), onTap: controller.exportConfig),
+                SettingsAction(title: '导入配置', leading: const Icon(Remix.import_line), onTap: controller.importConfig),
+                AppStyle.divider,
+                SettingsAction(
+                    title: '重置配置',
+                    leading: Icon(Remix.restart_line, color: Theme.of(context).colorScheme.error),
+                    destructive: true,
+                    onTap: controller.resetDefaultConfig),
+              ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "播放器高级设置",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("播放器高级设置"),
           Padding(
             padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
             child: Text.rich(
@@ -72,10 +51,10 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
                       onTap: () {
                         launchUrlString("https://mpv.io/manual/stable/#video-output-drivers");
                       },
-                      child: const Text(
+                      child: Text(
                         "MPV的文档",
                         style: TextStyle(
-                          color: Colors.blue,
+                          color: Theme.of(context).colorScheme.primary,
                           fontSize: 12,
                           decoration: TextDecoration.underline,
                         ),
@@ -84,7 +63,10 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
                   ),
                 ],
               ),
-              style: const TextStyle(fontSize: 12, color: Colors.grey),
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ),
           SettingsCard(
@@ -132,6 +114,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
                     },
                   ),
                 ),
+                AppStyle.divider,
                 Obx(
                   () => SettingsSwitch(
                     value: AppSettingsController.instance.videoDoubleBuffering.value,
@@ -173,13 +156,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
           ),
           Visibility(
             visible: Platform.isWindows || Platform.isLinux || Platform.isMacOS,
-            child: Padding(
-              padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-              child: Text(
-                "窗口管理",
-                style: Get.textTheme.titleSmall,
-              ),
-            ),
+            child: const SettingsHeading("窗口管理"),
           ),
           Visibility(
             visible: Platform.isWindows || Platform.isLinux || Platform.isMacOS,
@@ -198,13 +175,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               ),
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "日志记录",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("日志记录"),
           SettingsCard(
             child: Column(
               children: [
@@ -216,6 +187,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
                     onChanged: controller.setLogEnable,
                   ),
                 ),
+                if (Platform.isAndroid) AppStyle.divider,
                 Visibility(
                   visible: Platform.isAndroid,
                   child: Obx(
@@ -230,13 +202,8 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               ],
             ),
           ),
-          ListTile(
-            contentPadding: AppStyle.edgeInsetsL12,
-            visualDensity: VisualDensity.compact,
-            title: Text(
-              "日志列表",
-              style: Get.textTheme.titleSmall,
-            ),
+          SettingsHeading(
+            '日志列表',
             trailing: TextButton.icon(
               onPressed: () {
                 controller.cleanLog();
@@ -255,7 +222,6 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
                   itemBuilder: (context, index) {
                     var item = controller.logFiles[index];
                     return ListTile(
-                      visualDensity: VisualDensity.compact,
                       contentPadding: AppStyle.edgeInsetsL12.copyWith(right: 4),
                       title: Text(item.name),
                       subtitle: Text(Utils.parseFileSize(item.size)),

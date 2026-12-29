@@ -18,16 +18,9 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
       appBar: AppBar(
         title: const Text("直播间设置"),
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "播放器",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("播放器", first: true),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -86,12 +79,13 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                   () => SettingsMenu<int>(
                     title: "画面尺寸",
                     value: controller.scaleMode.value,
-                    valueMap: const {
+                    valueMap: {
                       0: "适应",
                       1: "拉伸",
                       2: "铺满",
                       3: "16:9",
                       4: "4:3",
+                      5: "自定义（${controller.aspectWidth.value}:${controller.aspectHeight.value}）",
                     },
                     onChanged: (e) {
                       controller.setScaleMode(e);
@@ -131,13 +125,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "直播间",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("直播间"),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -151,7 +139,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                     },
                   ),
                 ),
-                AppStyle.divider,
+                if (Platform.isAndroid) AppStyle.divider,
                 Obx(
                   () => Visibility(
                     visible: Platform.isAndroid,
@@ -178,13 +166,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "清晰度",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("清晰度"),
           SettingsCard(
             child: Column(
               children: [
@@ -220,13 +202,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "聊天区",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("聊天区"),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,

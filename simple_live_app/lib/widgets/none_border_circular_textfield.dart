@@ -53,15 +53,11 @@ class NoneBorderCircularTextField extends StatelessWidget {
       decoration: InputDecoration(
         prefixIcon: prefixIcon,
         hintText: hintText,
-        filled: true,
-        contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 12),
-        suffix: trailing,
+        contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        suffixIcon:
+            trailing == null ? null : Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: trailing),
         helperText: helperText,
         helperMaxLines: 3,
-        border: OutlineInputBorder(
-          borderSide: BorderSide.none,
-          borderRadius: const BorderRadius.all(Radius.circular(8.0)),
-        ),
         labelText: labelText,
         errorText: errorText,
         errorMaxLines: 3,

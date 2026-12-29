@@ -1,7 +1,6 @@
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/simple_live_core.dart';
-import 'package:simple_live_core/src/platforms/huya/common/huya_vip_room_id.dart';
 import 'package:simple_live_core/src/platforms/huya/tars/get_game_event_message_board_req.dart';
 import 'package:simple_live_core/src/platforms/huya/tars/get_game_event_message_board_rsp.dart';
 import 'package:simple_live_core/src/platforms/huya/tars/huya_danmaku.dart';
@@ -32,7 +31,7 @@ Future<List<LiveSuperChatMessage>> getHuyaSuperChatMessageList({required int lPi
     "wupui",
     headers: HuyaRequestParams.requestHeaders,
   );
-  var userId = HuyaUserId()..sHuYaUA = HuyaRequestParams.HYSDK_UA;
+  var userId = HuyaUserId()..sHuYaUA = HuyaRequestParams.kUserAgent;
   var req = GetGameEventMessageBoardReq()
     ..lPid = lPid
     ..tId = userId
@@ -147,10 +146,4 @@ String getTraceId() {
     final value = match.group(0) == 'x' ? t : (t & 0x3) | 0x8;
     return value.toRadixString(16);
   });
-}
-
-bool isVipRoom(String roomId) {
-  bool res = false;
-  res = vipRoomIds.contains(roomId);
-  return res;
 }

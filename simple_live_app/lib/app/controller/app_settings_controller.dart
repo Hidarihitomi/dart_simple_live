@@ -219,47 +219,23 @@ class AppSettingsController extends GetxController {
     }
   }
 
-  void initSiteSort() {
-    var sort = LocalStorageService.instance
-        .getValue(
-          LocalStorageService.kSiteSort,
-          Sites.allSites.keys.join(","),
-        )
-        .split(",");
-    //如果数量与allSites的数量不一致，将缺失的添加上
-    if (sort.length != Sites.allSites.length) {
-      var keys = Sites.allSites.keys.toList();
-      for (var i = 0; i < keys.length; i++) {
-        if (!sort.contains(keys[i])) {
-          sort.add(keys[i]);
-        }
-      }
-    }
+  // Older backups can contain stale, duplicated or missing keys. Keep the first
+  // occurrence of each supported entry and append newly added destinations.
+  List<String> _readOrder(String key, Iterable<String> defaults) {
+    final saved = LocalStorageService.instance.getValue(key, '').split(',');
+    return <String>{...saved.map((id) => id.trim()).where(defaults.contains), ...defaults}.toList();
+  }
 
-    siteSort.value = sort;
+  void initSiteSort() {
+    siteSort.value = _readOrder(LocalStorageService.kSiteSort, Sites.allSites.keys);
   }
 
   void initHomeSort() {
-    var sort = LocalStorageService.instance
-        .getValue(
-          LocalStorageService.kHomeSort,
-          Constant.allHomePages.keys.join(","),
-        )
-        .split(",");
-    //如果数量与allSites的数量不一致，将缺失的添加上
-    if (sort.length != Constant.allHomePages.length) {
-      var keys = Constant.allHomePages.keys.toList();
-      for (var i = 0; i < keys.length; i++) {
-        if (!sort.contains(keys[i])) {
-          sort.add(keys[i]);
-        }
-      }
-    }
-
-    homeSort.value = sort;
+    homeSort.value = _readOrder(LocalStorageService.kHomeSort, Constant.allHomePages.keys);
   }
 
   void setNoFirstRun() {
+    firstRun = false;
     LocalStorageService.instance.setValue(LocalStorageService.kFirstRun, false);
   }
 

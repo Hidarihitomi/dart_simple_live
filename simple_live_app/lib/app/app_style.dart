@@ -1,90 +1,11 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 class AppColors {
-  static ColorScheme lightColorScheme = ColorScheme.fromSeed(
-    // primarySwatch: Colors.blue,
-    seedColor: const Color(0xff3498db),
-    brightness: Brightness.light,
-  );
-  static ColorScheme darkColorScheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xff3498db),
-    brightness: Brightness.dark,
-  );
-
   static const Color black333 = Color(0xFF333333);
 }
 
 class AppStyle {
-  static ThemeData light({String? fontFamily}) {
-    return ThemeData(
-      colorScheme: AppColors.lightColorScheme,
-      useMaterial3: true,
-      fontFamily: fontFamily,
-      visualDensity: VisualDensity.standard,
-      appBarTheme: AppBarTheme(
-        //elevation: 0,
-        centerTitle: true,
-        titleTextStyle: TextStyle(
-          fontFamily: fontFamily,
-          fontSize: 16,
-          color: AppColors.black333,
-        ),
-        foregroundColor: AppColors.black333,
-        systemOverlayStyle: SystemUiOverlayStyle.dark.copyWith(
-          systemNavigationBarColor: Colors.transparent,
-        ),
-      ),
-    );
-  }
-
-  static ThemeData darkTheme({String? fontFamily}) {
-    return ThemeData.dark().copyWith(
-      colorScheme: AppColors.darkColorScheme,
-      visualDensity: VisualDensity.standard,
-      textTheme: ThemeData.dark().textTheme.apply(
-            fontFamily: fontFamily,
-          ),
-      primaryTextTheme: ThemeData().textTheme.apply(
-            fontFamily: fontFamily,
-          ),
-      appBarTheme: AppBarTheme(
-        //elevation: 0,
-
-        centerTitle: true,
-        titleTextStyle: TextStyle(
-          fontFamily: fontFamily,
-          fontSize: 16,
-          color: Colors.white,
-        ),
-        foregroundColor: Colors.white,
-        systemOverlayStyle: SystemUiOverlayStyle.light.copyWith(
-          systemNavigationBarColor: Colors.transparent,
-        ),
-      ),
-      // radioTheme: RadioThemeData(
-      //   fillColor: MaterialStateProperty.all(AppColors.darkColorScheme.primary),
-      // ),
-      // checkboxTheme: CheckboxThemeData(
-      //   fillColor: MaterialStateProperty.all(AppColors.darkColorScheme.primary),
-      // ),
-      // tabBarTheme: TabBarTheme(
-      //   labelColor: AppColors.darkColorScheme.primary,
-      //   unselectedLabelColor: Colors.white70,
-      //   indicator: RectangularIndicator(
-      //     color: Colors.white.withAlpha(50),
-      //     topLeftRadius: 24,
-      //     bottomLeftRadius: 24,
-      //     topRightRadius: 24,
-      //     bottomRightRadius: 24,
-      //     verticalPadding: 8,
-      //     horizontalPadding: 0,
-      //   ),
-      // ),
-    );
-  }
-
   static const vGap4 = SizedBox(
     height: 4,
   );
@@ -183,11 +104,10 @@ class AppStyle {
   /// 底部导航条的高度
   static double get bottomBarHeight => MediaQuery.of(Get.context!).padding.bottom;
 
-  static Divider get divider => Divider(
-        height: 1,
-        thickness: 1,
-        indent: 16,
-        endIndent: 16,
-        color: Colors.grey.withAlpha(25),
-      );
+  static const divider = Divider(
+    height: 1,
+    thickness: 0.5,
+    indent: 16,
+    endIndent: 16,
+  );
 }

@@ -1,14 +1,14 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dio/dio.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
-import 'package:simple_live_core/src/model/account_info.dart';
-import 'package:simple_live_core/src/model/account_qr_code.dart';
 import 'package:simple_live_core/src/platforms/douyin/douyin_utils.dart';
-import 'package:simple_live_core/src/platforms/douyin/model/douyin_user_info.dart';
+import 'douyin_playback.dart';
 import 'douyin_request_params.dart';
+import 'douyin_room_page.dart';
 
 class DouyinSite implements LiveSite {
   @override
@@ -18,11 +18,10 @@ class DouyinSite implements LiveSite {
   String name = "抖音直播";
 
   @override
-  LiveDanmaku getDanmaku() => DouyinDanmaku();
+  LiveDanmaku getDanmaku() => DouyinDanmaku(client: _platform);
 
   bool hlsFirst = false;
 
-  //only search
   String _cookie = '';
 
   static const String kDefaultReferer = "https://live.douyin.com";
@@ -35,25 +34,42 @@ class DouyinSite implements LiveSite {
     "User-Agent": DouyinRequestParams.kDefaultUserAgent,
   };
 
-  Future<Map<String, dynamic>> getRequestHeaders() async {
-    try {
-      if (_cookie.isNotEmpty && _cookie.contains('ttwid')) {
-        headers['cookie'] = _cookie;
-        return headers;
-      }
-      var head = await HttpClient.instance.head("https://live.douyin.com", header: headers);
-      head.headers["set-cookie"]?.forEach((element) {
-        var cookie = element.split(";")[0];
-        if (cookie.contains("ttwid")) {
-          final newCookie = '$cookie; $_cookie';
-          headers['cookie'] = newCookie;
-        }
-      });
-      return headers;
-    } catch (e) {
-      CoreLog.error(e);
-      return headers;
+  int _accountVersion = 0;
+  final _versions = Expando<int>();
+
+  void _checkVersion(int? version) {
+    if (version != null && version != _accountVersion) throw CoreError('账号已切换，请刷新直播间');
+  }
+
+  static Map<String, String> _visitorFields(Headers response) {
+    final fields = <String, String>{};
+    for (final item in response['set-cookie'] ?? const <String>[]) {
+      final pair = item.split(';').first;
+      final index = pair.indexOf('=');
+      if (index <= 0 || index == pair.length - 1) continue;
+      final key = pair.substring(0, index).trim();
+      if (const {'ttwid', '__ac_nonce', 'msToken'}.contains(key)) fields[key] = pair;
     }
+    return fields;
+  }
+
+  Future<Map<String, dynamic>> getRequestHeaders() async {
+    final version = _accountVersion;
+    final current = Map<String, dynamic>.of(headers);
+    if (RegExp(r'(?:^|;)\s*ttwid=[^;\s]+').hasMatch(current['cookie'] ?? '')) return current;
+    try {
+      final head = await _platform.head<String>(kDefaultReferer, options: Options(headers: current));
+      _checkVersion(version);
+      final visitor = _visitorFields(head.headers)['ttwid'];
+      if (visitor != null) {
+        current['cookie'] = [visitor, if (_cookie.isNotEmpty) _cookie].join('; ');
+        headers['cookie'] = current['cookie'];
+      }
+    } on DioException {
+      _checkVersion(version);
+      // 访客标识为辅助字段，获取失败仍可使用本次账号请求房间。
+    }
+    return current;
   }
 
   @override
@@ -164,7 +180,10 @@ class DouyinSite implements LiveSite {
       header: await getRequestHeaders(),
     );
 
-    var hasMore = (result["data"] as List).length >= 15;
+    final extra = result['extra'];
+    final more = result['has_more'] ?? (extra is Map ? extra['has_more'] : null);
+    final hasMore = (result['data'] as List).isNotEmpty &&
+        (more == null || more == true || more.toString() == '1' || more.toString() == 'true');
     var items = <LiveRoomItem>[];
     for (var i in result["data"]) {
       var item = i['data'];
@@ -182,232 +201,157 @@ class DouyinSite implements LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
-    // 有两种roomId，一种是webRid，一种是roomId
-    // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
-    // roomId一般长度为19位，例如：7376429659866598196
-    // webRid是固定的，用户每次开播都是同一个webRid
-    // webRid一般长度为11-12位，例如：416144012050
-    // 这里简单进行判断，如果roomId长度小于15，则认为是webRid
-    var webRid = roomId;
-    if (roomId.length > 16) {
-      webRid = await _getWebRid(roomId);
-    }
-    return await getRoomDetailByWebRid(webRid);
+    return roomId.length > 16 ? getRoomDetailByRoomId(roomId) : getRoomDetailByWebRid(roomId);
   }
 
-  /// 非webRid转webRid
-  Future<String> _getWebRid(String roomId) async {
-    var baseUrl = "https://webcast.amemv.com/douyin/webcast/reflow/";
-    var response = await HttpClient.instance.getText(
-      "$baseUrl$roomId",
-    );
-    final reg = RegExp(r'mysteryMan\\":1,\\\"webRid\\\":\\\"([^\\"]+)\\\",\\\"desensitizedNickname');
-    var webRid = reg.firstMatch(response)?.group(1) ?? "";
-    return webRid.isEmpty ? roomId : webRid;
-  }
-
-  /// 通过roomId获取直播间信息
-  /// - [roomId] 直播间ID
-  /// - 返回直播间信息
+  /// 长房间号仅用于查询主播主页。跨域请求不携带站点登录信息。
   Future<LiveRoomDetail> getRoomDetailByRoomId(String roomId) async {
-    // 读取房间信息
-    var roomData = await _getRoomDataByRoomId(roomId);
-
-    // 通过房间信息获取WebRid
-    var webRid = roomData["data"]["room"]["owner"]["web_rid"].toString();
-
-    // 读取用户唯一ID，用于弹幕连接
-    // 似乎这个参数不是必须的，先随机生成一个
-    //var userUniqueId = await _getUserUniqueId(webRid);
-    var userUniqueId = generateRandomNumber(12).toString();
-
-    var room = roomData["data"]["room"];
-    var owner = room["owner"];
-
-    var status = asT<int?>(room["status"]) ?? 0;
-
-    // roomId是一次性的，用户每次重新开播都会生成一个新的roomId
-    // 所以如果roomId对应的直播间状态不是直播中，就通过webRid获取直播间信息
-    if (status == 4) {
-      var result = await getRoomDetailByWebRid(webRid);
-      return result;
+    final version = _accountVersion;
+    final result = await _getRoomDataByRoomId(roomId);
+    _checkVersion(version);
+    final info = result['data'];
+    final room = info is Map ? info['room'] : null;
+    if (result['status_code'].toString() != '0' || room is! Map || room['id_str'].toString() != roomId) {
+      throw CoreError('抖音直播间信息不可用');
     }
-
-    var roomStatus = status == 2;
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    var headers = await getRequestHeaders();
-
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: room["title"].toString(),
-      cover: roomStatus ? room["cover"]["url_list"][0].toString() : "",
-      userName: owner["nickname"].toString(),
-      userAvatar: owner["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus ? asT<int?>(room["room_view_stats"]["display_value"]) ?? 0 : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner["signature"].toString(),
-      notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: headers["cookie"],
-      ),
-      data: room["stream_url"],
-    );
+    DouyinPlayback.check(result);
+    DouyinPlayback.check(info);
+    DouyinPlayback.check(room);
+    final ids = [info['web_rid'], room['owner']?['web_rid'], info['anchor']?['web_rid']]
+        .map((id) => id?.toString() ?? '')
+        .where((id) => id.isNotEmpty && id != '0')
+        .toSet();
+    if (ids.length != 1 || !RegExp(r'^[1-9][0-9]{0,15}$').hasMatch(ids.single)) {
+      throw CoreError('无法确定抖音直播间主页');
+    }
+    return getRoomDetailByWebRid(ids.single);
   }
 
   /// 通过WebRid获取直播间信息
   /// - [webRid] 直播间RID
   /// - 返回直播间信息
   Future<LiveRoomDetail> getRoomDetailByWebRid(String webRid) async {
+    if (!RegExp(r'^[1-9][0-9]{0,15}$').hasMatch(webRid)) throw CoreError('无效的抖音直播间号');
+    final version = _accountVersion;
+    late final LiveRoomDetail detail;
     try {
-      var result = await _getRoomDetailByWebRidApi(webRid);
-      return result;
-    } catch (e) {
-      CoreLog.error(e);
+      detail = await _getRoomDetailByWebRidApi(webRid);
+    } on CoreError {
+      rethrow;
+    } catch (_) {
+      _checkVersion(version);
+      try {
+        detail = await _getRoomDetailByWebRidHtml(webRid);
+      } on FormatException {
+        throw CoreError('抖音直播间网页信息异常');
+      }
     }
-    return await _getRoomDetailByWebRidHtml(webRid);
+    _checkVersion(version);
+    _versions[detail] = version;
+    return detail;
   }
 
   /// 通过WebRid访问直播间API，从API中获取直播间信息
   /// - [webRid] 直播间RID
   /// - 返回直播间信息
   Future<LiveRoomDetail> _getRoomDetailByWebRidApi(String webRid) async {
-    // 读取房间信息
-    var data = await _getRoomDataByApi(webRid);
-    var roomData = data["data"][0];
-    var userData = data["user"];
-    var roomId = roomData["id_str"].toString();
-
-    // 读取用户唯一ID，用于弹幕连接
-    // 似乎这个参数不是必须的，先随机生成一个
-    //var userUniqueId = await _getUserUniqueId(webRid) ;
-    var userUniqueId = generateRandomNumber(12).toString();
-
-    var owner = roomData["owner"];
-
-    var roomStatus = (asT<int?>(roomData["status"]) ?? 0) == 2;
-
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    var headers = await getRequestHeaders();
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: roomData["title"].toString(),
-      cover: roomStatus ? roomData["cover"]["url_list"][0].toString() : "",
-      userName: roomStatus ? owner["nickname"].toString() : userData["nickname"].toString(),
-      userAvatar: roomStatus
-          ? owner["avatar_thumb"]["url_list"][0].toString()
-          : userData["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus ? asT<int?>(roomData["room_view_stats"]["display_value"]) ?? 0 : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner?["signature"]?.toString() ?? "",
-      notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: headers["cookie"],
-      ),
-      data: roomStatus ? roomData["stream_url"] : {},
-    );
+    final data = await _getRoomDataByApi(webRid);
+    final room = data['data'][0] as Map;
+    return _buildRoomDetail(webRid, room, data, data['user']);
   }
 
-  /// 通过WebRid访问直播间网页，从网页HTML中获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
-  Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(String webRid) async {
-    var roomData = await _getRoomDataByHtml(webRid);
-    var roomId = roomData["roomStore"]["roomInfo"]["room"]["id_str"].toString();
-    var userUniqueId = roomData["userStore"]["odin"]["user_unique_id"].toString();
-
-    var room = roomData["roomStore"]["roomInfo"]["room"];
-    var owner = room["owner"];
-    var anchor = roomData["roomStore"]["roomInfo"]["anchor"];
-    var roomStatus = (asT<int?>(room["status"]) ?? 0) == 2;
-
-    // 主要是为了获取cookie,用于弹幕websocket连接
-    var headers = await getRequestHeaders();
-
-    return LiveRoomDetail(
-      roomId: webRid,
-      title: room["title"].toString(),
-      cover: roomStatus ? room["cover"]["url_list"][0].toString() : "",
-      userName: roomStatus ? owner["nickname"].toString() : anchor["nickname"].toString(),
-      userAvatar: roomStatus
-          ? owner["avatar_thumb"]["url_list"][0].toString()
-          : anchor["avatar_thumb"]["url_list"][0].toString(),
-      online: roomStatus ? asT<int?>(room["room_view_stats"]["display_value"]) ?? 0 : 0,
-      status: roomStatus,
-      url: "https://live.douyin.com/$webRid",
-      introduction: owner?["signature"]?.toString() ?? "",
-      notice: "",
-      danmakuData: DouyinDanmakuArgs(
-        webRid: webRid,
-        roomId: roomId,
-        userId: userUniqueId,
-        cookie: headers["cookie"],
-      ),
-      data: roomStatus ? room["stream_url"] : {},
-    );
+  Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(String webRid, {CancelToken? cancelToken}) async {
+    final page = await _getRoomDataByHtml(webRid, cancelToken: cancelToken);
+    final info = page.data['roomStore']['roomInfo'] as Map;
+    final userId = page.data['userStore']?['odin']?['user_unique_id']?.toString();
+    return _buildRoomDetail(webRid, info['room'], info, info['anchor'], userId: userId, visitor: page.visitor);
   }
 
-  /// 读取用户的唯一ID
-  /// - [webRid] 直播间RID
-  // ignore: unused_element
-  Future<String> _getUserUniqueId(String webRid) async {
-    try {
-      var webInfo = await _getRoomDataByHtml(webRid);
-      return webInfo["userStore"]["odin"]["user_unique_id"].toString();
-    } catch (e) {
-      return generateRandomNumber(12).toString();
+  bool _chatAllowed(Map info, Map room, String roomId) {
+    if (room['id'] != null && room['id'].toString() != roomId) return false;
+    for (final scope in [info, room, info['im_info'], room['im_info']].whereType<Map>()) {
+      try {
+        DouyinPlayback.check(scope);
+      } on CoreError {
+        return false;
+      }
+      if (scope['room_id'] != null && scope['room_id'].toString() != roomId) return false;
     }
+    return true;
   }
 
-  /// 进入直播间前需要先获取cookie
-  /// - [webRid] 直播间RID
-  Future<String> _getWebCookie(String webRid) async {
-    var headResp = await HttpClient.instance.head(
-      "https://live.douyin.com/$webRid",
-      header: headers,
+  LiveRoomDetail _buildRoomDetail(String webRid, Map room, Map info, Object? anchor, {String? userId, String? visitor}) {
+    final version = _accountVersion;
+    final roomId = (room['id_str'] ?? room['id'] ?? '').toString();
+    final live = room['status'].toString() == '2';
+    final owner = (live ? room['owner'] : anchor) ?? room['owner'] ?? anchor ?? const {};
+    String picture(Object? image) {
+      final list = image is Map ? image['url_list'] : null;
+      return list is List ? list.whereType<String>().firstOrNull ?? '' : '';
+    }
+
+    return LiveRoomDetail(
+      roomId: webRid,
+      title: room['title']?.toString() ?? '',
+      cover: live ? picture(room['cover']) : '',
+      userName: owner['nickname']?.toString() ?? '',
+      userAvatar: picture(owner['avatar_thumb']),
+      online: live ? int.tryParse(room['room_view_stats']?['display_value'].toString() ?? '') ?? 0 : 0,
+      status: live,
+      url: '$kDefaultReferer/$webRid',
+      introduction: owner['signature']?.toString() ?? '',
+      notice: '',
+      danmakuData: DouyinDanmakuArgs(
+        webRid: webRid,
+        roomId: roomId,
+        userId: userId ?? '',
+        cookie: visitor ?? '',
+        allowed: live && _chatAllowed(info, room, roomId),
+        isCurrent: () => version == _accountVersion,
+        loadPage: visitor != null
+            ? null
+            : (token) async {
+                _checkVersion(version);
+                final page = await _getRoomDetailByWebRidHtml(webRid, cancelToken: token);
+                _checkVersion(version);
+                return page.danmakuData as DouyinDanmakuArgs;
+              },
+      ),
+      data: live ? DouyinPlayback.stream(room, info) : {},
     );
-    var dyCookie = "";
-    headResp.headers["set-cookie"]?.forEach((element) {
-      var cookie = element.split(";")[0];
-      if (cookie.contains("ttwid")) {
-        dyCookie += "$cookie;";
-      }
-      if (cookie.contains("__ac_nonce")) {
-        dyCookie += "$cookie;";
-      }
-      if (cookie.contains("msToken")) {
-        dyCookie += "$cookie;";
-      }
-    });
-    return dyCookie;
   }
 
-  /// 通过webRid获取直播间Web信息
-  /// - [webRid] 直播间RID
-  Future<Map> _getRoomDataByHtml(String webRid) async {
-    var dyCookie = await _getWebCookie(webRid);
-    var result = await HttpClient.instance.getText(
-      "https://live.douyin.com/$webRid",
-      queryParameters: {},
-      header: {
-        "Authority": kDefaultAuthority,
-        "Referer": kDefaultReferer,
-        "Cookie": dyCookie,
-        "User-Agent": DouyinRequestParams.kDefaultUserAgent,
-      },
-    );
+  // 网页回退只补齐本次页面下发的访客字段，不替换已登录账号。
+  Future<({Map data, String visitor})> _getRoomDataByHtml(String webRid, {CancelToken? cancelToken}) async {
+    final version = _accountVersion;
+    final url = '$kDefaultReferer/$webRid';
+    final current = Map<String, dynamic>.of(headers);
+    final cookies = <String, String>{};
+    for (final pair in (current['cookie'] as String? ?? '').split(';')) {
+      if (pair.contains('=')) cookies[pair.split('=').first.trim()] = pair.trim();
+    }
+    final String result;
+    try {
+      // 部分公开房间页只支持 GET。HEAD 仅用于补齐访客字段。
+      try {
+        final head = await _platform.head<String>(url, options: Options(headers: current), cancelToken: cancelToken);
+        _visitorFields(head.headers).forEach((key, pair) => cookies.putIfAbsent(key, () => pair));
+      } on DioException catch (error) {
+        if (!const {404, 405, 501}.contains(error.response?.statusCode)) rethrow;
+      }
+      _checkVersion(version);
+      if (cookies.isNotEmpty) current['cookie'] = cookies.values.join('; ');
+      final reply = await _platform.get<String>(url, options: Options(headers: current), cancelToken: cancelToken);
+      _checkVersion(version);
+      // 保留同一页面的访客标识，不向弹幕接口发送账号 Cookie。
+      final fields = _visitorFields(reply.headers);
+      cookies.putIfAbsent('ttwid', () => fields['ttwid'] ?? '');
+      result = reply.data ?? '';
+    } on DioException {
+      throw CoreError('暂时无法读取抖音直播间');
+    }
 
-    var renderData = RegExp(r'\{\\"state\\":\{\\"appStore.*?\]\\n').firstMatch(result)?.group(0) ?? "";
-    var str = renderData.trim().replaceAll('\\"', '"').replaceAll(r"\\", r"\").replaceAll(']\\n', "");
-    var renderDataJson = json.decode(str);
-    return renderDataJson["state"];
+    return (data: DouyinRoomPage.parse(result), visitor: cookies['ttwid'] ?? '');
   }
 
   /// 通过webRid获取直播间Web信息
@@ -422,110 +366,70 @@ class DouyinSite implements LiveSite {
       'is_need_double_stream': "false"
     };
     var targetUrl = DouyinUtils.buildRequestUrl("https://live.douyin.com/webcast/room/web/enter/", queryParams);
-    CoreLog.d("targetUrl: $targetUrl");
-    var result = await HttpClient.instance.getJson(
-      targetUrl,
-      header: requestHeader,
-    );
-    return result["data"];
+    try {
+      final response = await _platform.get<String>(targetUrl, options: Options(headers: requestHeader));
+      final result = jsonDecode(response.data ?? '');
+      if (result is! Map) throw const FormatException();
+      DouyinPlayback.check(result);
+      final data = result['data'];
+      DouyinPlayback.check(data);
+      if (result['status_code'] != null && result['status_code'].toString() != '0') {
+        throw CoreError('抖音直播间暂不可访问，请检查登录和平台授权');
+      }
+      if (data is! Map) throw const FormatException();
+      return data;
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status != null && status >= 300 && status < 500) throw CoreError('抖音直播间暂不可访问');
+      rethrow;
+    }
   }
 
   /// 通过roomId获取直播间信息
   /// - [roomId] 直播间ID
   Future<Map> _getRoomDataByRoomId(String roomId) async {
-    var result = await HttpClient.instance.getJson(
-      'https://webcast.amemv.com/webcast/room/reflow/info/',
-      queryParameters: {
-        "type_id": 0,
-        "live_id": 1,
-        "room_id": roomId,
-        "sec_user_id": "",
-        "version_code": "99.99.99",
-        "app_id": 6383,
-      },
-      header: await getRequestHeaders(),
-    );
-    return result;
+    try {
+      final reply = await _platform.get<String>(
+        'https://webcast.amemv.com/webcast/room/reflow/info/',
+        queryParameters: {
+          'type_id': 0,
+          'live_id': 1,
+          'room_id': roomId,
+          'version_code': '99.99.99',
+          'app_id': 6383,
+        },
+        options: Options(headers: const {'User-Agent': DouyinRequestParams.kDefaultUserAgent, 'Referer': kDefaultReferer}),
+      );
+      final result = jsonDecode(reply.data ?? '');
+      if (result is Map) return result;
+    } on DioException {
+      throw CoreError('暂时无法读取抖音直播间');
+    } on FormatException {
+      throw CoreError('抖音房间信息格式异常');
+    }
+    throw CoreError('无法获取抖音房间信息');
   }
 
   @override
   Future<List<LivePlayQuality>> getPlayQualities({required LiveRoomDetail detail}) async {
-    List<LivePlayQuality> qualities = [];
-
-    var qulityList = detail.data["live_core_sdk_data"]["pull_data"]["options"]["qualities"];
-    var streamData = detail.data["live_core_sdk_data"]["pull_data"]["stream_data"].toString();
-
-    if (!streamData.startsWith('{')) {
-      var flvList = (detail.data["flv_pull_url"] as Map).values.cast<String>().toList();
-      var hlsList = (detail.data["hls_pull_url_map"] as Map).values.cast<String>().toList();
-      for (var quality in qulityList) {
-        int level = quality["level"];
-        List<String> urls = [];
-        var flvIndex = flvList.length - level;
-        if (flvIndex >= 0 && flvIndex < flvList.length) {
-          urls.add(flvList[flvIndex]);
-        }
-        var hlsIndex = hlsList.length - level;
-        if (hlsIndex >= 0 && hlsIndex < hlsList.length) {
-          urls.add(hlsList[hlsIndex]);
-        }
-        var qualityItem = LivePlayQuality(
-          quality: quality["name"],
-          sort: level,
-          data: urls,
-        );
-        if (urls.isNotEmpty) {
-          qualities.add(qualityItem);
-        }
-      }
-    } else {
-      var qualityData = json.decode(streamData)["data"] as Map;
-      for (var quality in qulityList) {
-        List<String> urls = [];
-        var flvUrl = qualityData[quality["sdk_key"]]?["main"]?["flv"]?.toString();
-
-        if (flvUrl != null && flvUrl.isNotEmpty) {
-          urls.add(flvUrl);
-        }
-        var hlsUrl = qualityData[quality["sdk_key"]]?["main"]?["hls"]?.toString();
-        if (hlsUrl != null && hlsUrl.isNotEmpty) {
-          if (hlsFirst) {
-            urls.insert(0, hlsUrl);
-          } else {
-            urls.add(hlsUrl);
-          }
-        }
-        var qualityItem = LivePlayQuality(
-          quality: quality["name"],
-          sort: quality["level"],
-          data: urls,
-        );
-        if (urls.isNotEmpty) {
-          qualities.add(qualityItem);
-        }
-      }
-
-      //   // 真原画 media_kit 不支持 hvc1编码
-      //   try{
-      //     String realOriginStream =  (qualityData['ao']['main']['flv'] as String).replaceAll('&only_audio=1','');
-      //     List<String> urls = [realOriginStream];
-      //     var realQualityItem = LivePlayQuality(
-      //       quality: "真原画",
-      //       sort: 10,
-      //       data: urls,
-      //     );
-      //     qualities.add(realQualityItem);
-      //   }catch(e){
-      //     CoreLog.error("未找到 ao 流 $e");
-      //   }
+    _checkVersion(_versions[detail]);
+    final data = detail.data;
+    if (!detail.status || data is! Map) return [];
+    final qualities = DouyinPlayback.qualities(data, hlsFirst: hlsFirst);
+    for (final item in qualities) {
+      _versions[item] = _accountVersion;
     }
-    qualities.sort((a, b) => b.sort.compareTo(a.sort));
     return qualities;
   }
 
   @override
   Future<LivePlayUrl> getPlayUrls({required LiveRoomDetail detail, required LivePlayQuality quality}) async {
-    return LivePlayUrl(urls: quality.data);
+    _checkVersion(_versions[detail]);
+    _checkVersion(_versions[quality]);
+    return LivePlayUrl(
+      urls: List<String>.of(quality.data),
+      headers: const {'referer': '$kDefaultReferer/', 'user-agent': DouyinRequestParams.kDefaultUserAgent},
+    );
   }
 
   @override
@@ -588,8 +492,10 @@ class DouyinSite implements LiveSite {
         'user-agent': DouyinRequestParams.kDefaultUserAgent,
       },
     );
-    if (result == "" || result == 'blocked') {
-      throw Exception("抖音直播搜索被限制，请稍后再试");
+    if (result is! Map) throw CoreError('抖音直播搜索暂不可用，请稍后再试');
+    final code = int.tryParse(result['status_code'].toString());
+    if (code != null && code != 0) {
+      throw CoreError('抖音直播搜索暂不可用（$code），请稍后再试');
     }
     var items = <LiveRoomItem>[];
     for (var item in result["data"] ?? []) {
@@ -603,7 +509,9 @@ class DouyinSite implements LiveSite {
       );
       items.add(roomItem);
     }
-    return LiveSearchRoomResult(hasMore: items.length >= 10, items: items);
+    final more = result['has_more'];
+    final hasMore = more == null ? items.length >= 10 : more == true || more.toString() == '1';
+    return LiveSearchRoomResult(hasMore: hasMore, items: items);
   }
 
   @override
@@ -666,6 +574,7 @@ class DouyinSite implements LiveSite {
 
   // 更新 douyin._cookie 参数
   void _updateDouyinCookie(String cookie) {
+    if (_cookie != cookie || cookie.isEmpty) _accountVersion++;
     if (cookie.isEmpty) {
       _cookie = '';
       headers.remove('cookie');
@@ -691,51 +600,102 @@ class DouyinSite implements LiveSite {
     }
   }
 
+  final _platform = Dio(BaseOptions(
+    followRedirects: false,
+    responseType: ResponseType.plain,
+    connectTimeout: const Duration(seconds: 15),
+    receiveTimeout: const Duration(seconds: 15),
+  ));
+
+  DouyinSite({HttpClientAdapter? loginAdapter}) {
+    if (loginAdapter != null) _platform.httpClientAdapter = loginAdapter;
+  }
+
+  static String? _accountUid(Map data) {
+    for (final key in ['id_str', 'sec_uid', 'id']) {
+      final value = data[key];
+      if (value is int && value > 0) return value.toString();
+      if (value is! String) continue;
+      final id = value.trim();
+      if (id.isEmpty || RegExp(r'^(-[0-9]+|0+)$').hasMatch(id)) continue;
+      return id;
+    }
+    return null;
+  }
+
+  static String? _accountAvatar(Map data) {
+    for (final key in ['avatar_thumb', 'avatar_medium', 'avatar_large']) {
+      final image = data[key];
+      if (image is! Map || image['url_list'] is! List) continue;
+      for (final url in image['url_list']) {
+        if (url is String && url.trim().isNotEmpty) return url.trim();
+      }
+    }
+    return null;
+  }
+
   @override
   Future<AccountInfo> getAccountInfo({required String credential}) async {
-    AccountInfo info = AccountInfo();
-    final Map<String, dynamic> map;
+    final dynamic map;
     try {
-      map = jsonDecode(credential) as Map<String, dynamic>;
-    } catch (e) {
-      return info;
+      map = jsonDecode(credential);
+    } on FormatException {
+      return AccountInfo();
     }
-    var cookie = map['cookie'] as String;
-    if (cookie.isEmpty) {
-      return info;
+    if (map is! Map) return AccountInfo();
+    final cookie = map['cookie'];
+    if (cookie is! String ||
+        cookie.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+        !RegExp(r'(?:^|;)\s*(?:sessionid|sessionid_ss)=[^;\s]+').hasMatch(cookie)) {
+      return AccountInfo();
     }
+    final dynamic result;
     try {
-      final url = "https://live.douyin.com/webcast/user/me/";
-      final result = await HttpClient.instance.getJson(
-        url,
+      final response = await _platform.get<String>(
+        'https://live.douyin.com/webcast/user/me/',
         queryParameters: {
-          "aid": DouyinRequestParams.aidValue,
+          'aid': DouyinRequestParams.aidValue,
+          'app_name': 'douyin_web',
+          'device_platform': 'web',
         },
-        header: {
-          "user-agent": DouyinRequestParams.kDefaultUserAgent,
-          'accept': 'application/json, text/plain, */*',
-          'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          "Cookie": cookie,
-        },
+        options: Options(headers: {
+          'User-Agent': DouyinRequestParams.kDefaultUserAgent,
+          'Referer': '$kDefaultReferer/',
+          'Cookie': cookie,
+        }),
       );
-      if (result is Map<String, dynamic>) {
-        final data = result["data"];
-        if (data is Map<String, dynamic>) {
-          var model = DouyinUserInfoModel.fromJson(data);
-          info = info.copyWith(
-            name: model.nickname,
-            uid: model.id,
-            avatar: model.avatar,
-            credential: credential,
-            isValid: true,
-          );
-        }
-      }
-    } catch (e) {
-      CoreLog.error(e);
+      if (response.statusCode != 200) throw CoreError('暂时无法核验抖音账号');
+      result = jsonDecode(response.data ?? '');
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) return AccountInfo();
+      throw CoreError('抖音登录请求失败');
+    } on FormatException {
+      throw CoreError('抖音登录响应异常');
     }
-    return info;
+    if (result is! Map) throw CoreError('抖音登录响应异常');
+    final code = result['status_code'];
+    if (code == 20003 || code == 401 || code == 8) return AccountInfo();
+    final data = result['data'];
+    if (code != 0 || data is! Map) throw CoreError('暂时无法核验抖音账号');
+    final uid = _accountUid(data);
+    if (uid == null) throw CoreError('抖音账号信息异常');
+    final nickname = data['nickname'];
+    return AccountInfo(
+      name: nickname is String && nickname.trim().isNotEmpty ? nickname.trim() : '抖音用户 $uid',
+      uid: uid,
+      avatar: _accountAvatar(data),
+      credential: jsonEncode({'cookie': cookie}),
+      isValid: true,
+    );
   }
+
+  @override
+  void clearAccount() {
+    _updateDouyinCookie('');
+  }
+
+  @override
+  void cancelQRCode() {}
 
   @override
   Future<QRCode> getQRCode() {

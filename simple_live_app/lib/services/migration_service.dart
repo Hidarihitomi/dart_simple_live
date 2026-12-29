@@ -4,15 +4,17 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:simple_live_app/app/constant.dart';
+import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
-import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
+import 'package:simple_live_app/app/utils/encrypt/aes_util.dart';
 import 'package:simple_live_app/models/db/account.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
+import 'package:simple_live_app/services/secure_store_service.dart';
 
 class MigrationService {
   /// 将Hive数据迁移到Application Support
@@ -85,18 +87,10 @@ class MigrationService {
       await FollowService.instance.followUserAllDataCheck();
     }
 
-    // migrate follow.watchDuration -> follow.watchDurationSec
-    // easy to calculate
-    // delete this attribute after v10810, I think
-    // hive logic temp:
-    // old: watchDuration: fields[6] == null ? "00:00:00" : fields[6] as String?
-    // new: otherAtr(any type): fields[6] == null ? anyTypeValue : fields[6] as String to anyType
-    // String to int: like watchDurationSec, String.toDuration.toInt
+    // 旧版记录在 FollowUser 构造时已从字段 6 恢复秒数，写回字段 11。
     if (curDBVer <= 10807) {
-      var followList = DBService.instance.followBox.values.toList();
-      for (FollowUser follow in followList) {
-        follow.watchDurationSec = follow.watchDuration!.toDuration().inSeconds;
-        DBService.instance.addFollow(follow);
+      for (final follow in DBService.instance.followBox.values.toList()) {
+        await DBService.instance.addFollow(follow);
       }
     }
     // set follow.lastWatchTime as cur timestamp after v10810
@@ -112,69 +106,83 @@ class MigrationService {
       Log.i("Migration: initialized lastWatchTime for ${followList.length} follows");
     }
 
-    // form local-storage cookie -> Accounts after v10815
-    if (curDBVer <= 10815) {
-      var curTime = DateTime.now().millisecondsSinceEpoch;
-      var accountList = DBService.instance.getAllAccounts();
-      var existingSiteIds = accountList.map((e) => e.siteId).toSet();
-      // migration from map<String, cookie> to AccountModel
-      var biliCredential = jsonEncode({
-        'cookie': LocalStorageService.instance.getValue(LocalStorageService.kBilibiliCookie, ''),
-      });
-      var douyuCredential = jsonEncode({
-        'cookie': LocalStorageService.instance.getValue(LocalStorageService.kDouyuCookie, ''),
-        'dy_did': LocalStorageService.instance.getValue(LocalStorageService.kDouyuDyDid, ''),
-        'LTP0': LocalStorageService.instance.getValue(LocalStorageService.kDouyuLTP0, ''),
-      });
-
-      var douyinCredential = jsonEncode({
-        'cookie': LocalStorageService.instance.getValue(LocalStorageService.kDouyinCookie, ''),
-      });
-
-      final defaults = [
-        Account(
-          id: '0',
-          siteId: Constant.kBiliBili,
-          credential: biliCredential,
-          isActive: false,
-          supportCookieLogin: true,
-          supportQRLogin: true,
-          supportWebLogin: true,
-          createdAt: curTime,
-          updatedAt: curTime,
-        ),
-        Account(
-            id: '1',
-            siteId: Constant.kDouyu,
-            credential: douyuCredential,
-            isActive: false,
-            supportCookieLogin: true,
-            supportQRLogin: true,
-            createdAt: curTime,
-            updatedAt: curTime),
-        Account(
-          id: '2',
-          siteId: Constant.kDouyin,
-          credential: douyinCredential,
-          isActive: false,
-          supportCookieLogin: true,
-          createdAt: curTime,
-          updatedAt: curTime,
-        ),
-      ];
-
-      for (final ac in defaults) {
-        if (existingSiteIds.contains(ac.siteId) == false) {
-          DBService.instance.addAccount(ac);
-        }
-      }
-      // 移除过期敏感字段
-      LocalStorageService.instance.removeValue(LocalStorageService.kBilibiliCookie);
-      LocalStorageService.instance.removeValue(LocalStorageService.kDouyuCookie);
-      LocalStorageService.instance.removeValue(LocalStorageService.kDouyuDyDid);
-      LocalStorageService.instance.removeValue(LocalStorageService.kDouyuLTP0);
-      LocalStorageService.instance.removeValue(LocalStorageService.kDouyinCookie);
+    final box = LocalStorageService.instance.settingsBox;
+    if (box.containsKey(LocalStorageService.retiredHuyaSetting)) {
+      await box.delete(LocalStorageService.retiredHuyaSetting);
     }
-    LocalStorageService.instance.settingsBox.put(LocalStorageService.kHiveDbVer, curAppVer);
+    await _migrateAccounts();
+    await LocalStorageService.instance.settingsBox.put(LocalStorageService.kHiveDbVer, curAppVer);
+  }
+
+  // 1.8.15 前的账号存于设置中。以旧字段是否仍在为准，允许上次未完成的迁移重试。
+  static Future<void> _migrateAccounts() async {
+    const sources = [
+      (Constant.kBiliBili, LocalStorageService.kBilibiliCookie),
+      (Constant.kDouyu, LocalStorageService.kDouyuCookie),
+      (Constant.kDouyin, LocalStorageService.kDouyinCookie),
+    ];
+    final box = LocalStorageService.instance.settingsBox;
+    // getValue 会记录所读的值，敏感字段只从本地存储直接读取。
+    String read(String key) {
+      final value = box.get(key);
+      return value is String ? value.trim() : '';
+    }
+
+    if (!sources.any((source) => read(source.$2).isNotEmpty)) return;
+    final db = DBService.instance;
+    final accounts = db.getAllAccounts();
+    final ids = accounts.map((account) => account.id).toSet();
+    final settings = AppSettingsController.instance;
+    if (settings.appSafeEnable.value && !settings.appStoreKey.value) return;
+    String? key;
+    for (final (index, (siteId, cookieKey)) in sources.indexed) {
+      final cookie = read(cookieKey);
+      if (cookie.isEmpty) continue;
+      final existing = accounts.where((account) => account.siteId == siteId);
+      // 仅补上 PlatformService 在之前的启动中生成的空占位。显式退出过的账号不能自动恢复。
+      if (existing.any((account) => account.updatedAt != 0 || account.isActive || account.credential.isNotEmpty)) {
+        continue;
+      }
+      final isDouyu = siteId == Constant.kDouyu;
+      var credential = jsonEncode({
+        'cookie': cookie,
+        if (isDouyu) 'dy_did': read(LocalStorageService.kDouyuDyDid),
+        if (isDouyu) 'LTP0': read(LocalStorageService.kDouyuLTP0),
+      });
+      try {
+        if (settings.appSafeEnable.value) {
+          key ??= await SecureStoreService.instance.getAppSecureKey();
+          if (key == null || key.isEmpty) return;
+          credential = await AesUtils.encrypt(credential, key);
+        }
+        var id = index;
+        while (ids.contains(id.toString()) || db.accountBox.containsKey(id.toString())) {
+          id++;
+        }
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final account = existing.firstOrNull ??
+            Account(
+              id: id.toString(),
+              siteId: siteId,
+              createdAt: now,
+              updatedAt: 0,
+              isActive: false,
+              credential: '',
+              supportCookieLogin: true,
+              supportQRLogin: siteId != Constant.kDouyin,
+              supportWebLogin: siteId == Constant.kBiliBili,
+            );
+        await db.addAccount(account.copyWith(credential: credential, updatedAt: now));
+        ids.add(account.id);
+        await box.deleteAll([
+          cookieKey,
+          if (isDouyu) LocalStorageService.kDouyuDyDid,
+          if (isDouyu) LocalStorageService.kDouyuLTP0,
+        ]);
+      } catch (_) {
+        // 单个平台失败不能阻止其他账号启动，也不能在写入完成前删除旧值。
+        Log.w('旧版账号迁移未完成，已保留原数据');
+      }
+    }
   }
 }

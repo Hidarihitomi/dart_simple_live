@@ -50,7 +50,7 @@ class SyncScanQRControlelr extends BaseController {
 
   void showPickerAddress(List<String> addressList) async {
     SmartDialog.showToast("扫描到多个地址，请选择一个连接");
-    var address = await Utils.showBottomSheet(
+    final address = await Utils.showBottomSheet<String>(
       title: '请选择地址',
       child: ListView.builder(
         itemBuilder: (_, i) {
@@ -64,8 +64,12 @@ class SyncScanQRControlelr extends BaseController {
         itemCount: addressList.length,
       ),
     );
+    if (isClosed) return;
     if (address != null && address.isNotEmpty) {
       Get.back(result: address);
+    } else {
+      pause = false;
+      await qrController?.resumeCamera();
     }
   }
 

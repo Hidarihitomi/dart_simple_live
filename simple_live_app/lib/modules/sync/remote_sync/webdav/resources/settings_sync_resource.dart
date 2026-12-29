@@ -8,6 +8,26 @@ import 'package:simple_live_app/modules/sync/remote_sync/webdav/interface/sync_r
 import 'package:simple_live_app/services/local_storage_service.dart';
 
 class SettingsSyncResource implements SyncResource<Map<String, dynamic>> {
+  // 迁移未完成时旧账号可能仍在设置中。账号由独立资源同步，WebDAV 密码仅供本机使用。
+  static const _localOnly = {
+    LocalStorageService.kWebDAVPassword,
+    LocalStorageService.kBilibiliCookie,
+    LocalStorageService.kDouyuCookie,
+    LocalStorageService.kDouyuDyDid,
+    LocalStorageService.kDouyuLTP0,
+    LocalStorageService.kDouyinCookie,
+    LocalStorageService.retiredHuyaSetting,
+  };
+
+  // 双向同步会保留其他系统的旧备份，对每个平台的副本过滤，避免改动原始设置。
+  Map<String, dynamic> _filtered(Map<String, dynamic> data) => {
+        for (final entry in data.entries)
+          if (!_localOnly.contains(entry.key))
+            entry.key: entry.value is Map
+                ? (Map.of(entry.value as Map)..removeWhere((key, _) => _localOnly.contains(key)))
+                : entry.value,
+      };
+
   @override
   String get fileName => "SimpleLive_Settings.json";
 
@@ -15,14 +35,10 @@ class SettingsSyncResource implements SyncResource<Map<String, dynamic>> {
   Future<Map<String, dynamic>> loadLocal() async {
     var settingList = LocalStorageService.instance.settingsBox.toMap();
     settingList.remove(LocalStorageService.kHiveDbVer);
-    // 不同步webdav的密码,防止旧密码覆盖新密码
-    settingList.remove(LocalStorageService.kWebDAVPassword);
-    // make cur and remote data_struct: {'Platform.operatingSystem':settingList}
-    var curLocal = {
+    return _filtered({
       LocalStorageService.kHiveDbVer: AppSettingsController.instance.dbVer,
-      Platform.operatingSystem: settingList
-    };
-    return curLocal;
+      Platform.operatingSystem: settingList,
+    });
   }
 
   @override
@@ -31,7 +47,8 @@ class SettingsSyncResource implements SyncResource<Map<String, dynamic>> {
     if (file == null) return null;
     final jsonData = jsonDecode(utf8.decode(file.content));
     // {khiveDbVer:xx, platform_xx: settingMap}
-    return jsonData['data'] as Map<String, dynamic>?;
+    final data = jsonData['data'] as Map<String, dynamic>?;
+    return data == null ? null : _filtered(data);
   }
 
   @override
@@ -39,16 +56,15 @@ class SettingsSyncResource implements SyncResource<Map<String, dynamic>> {
     try {
       var platform = Platform.operatingSystem;
       if (data.containsKey(platform)) {
-        data[platform].forEach(
-          (key, value) {
-            LocalStorageService.instance.setValue(key, value);
-          },
-        );
+        for (final entry in (data[platform] as Map).entries) {
+          if (_localOnly.contains(entry.key)) continue;
+          await LocalStorageService.instance.setValue(entry.key, entry.value);
+        }
       } else {
         Log.i("缺少$platform对应平台用户设置备份");
       }
       // 低于v1.8.5需要升级数据
-      LocalStorageService.instance.setValue(
+      await LocalStorageService.instance.setValue(
         LocalStorageService.kHiveDbVer,
         (data as Map).containsKey(LocalStorageService.kHiveDbVer) ? data[LocalStorageService.kHiveDbVer] : "10805",
       );
@@ -61,7 +77,7 @@ class SettingsSyncResource implements SyncResource<Map<String, dynamic>> {
 
   @override
   void saveRemote(Archive archive, Map<String, dynamic> data) {
-    final bytes = utf8.encode(jsonEncode({'data': data}));
+    final bytes = utf8.encode(jsonEncode({'data': _filtered(data)}));
     archive.addFile(
       ArchiveFile(fileName, bytes.length, bytes),
     );

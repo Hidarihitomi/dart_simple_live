@@ -4,7 +4,6 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
-import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
 import 'package:simple_live_app/app/utils/url_parse.dart';
 import 'package:simple_live_app/models/db/follow_user.dart' show FollowUser;
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
@@ -87,15 +86,22 @@ class FollowInfoController extends BasePageController<FollowUser> {
     followUser.refresh();
   }
 
+  static int? parseWatchDuration(String value) {
+    if (!RegExp(r'^\d+$').hasMatch(value)) return null;
+    final seconds = int.tryParse(value);
+    // Duration 内部以微秒计数，避免转换溢出。
+    if (seconds == null || Duration(seconds: seconds).inSeconds != seconds) return null;
+    return seconds;
+  }
+
   Future<void> updateWatchDurationSec(int watchDurationSec) async {
     final current = followUser.value;
     if (current == null) return;
     current.watchDurationSec = watchDurationSec;
-    // sync  history
     History? followHistory = HistoryService.instance.getHistory(current.id);
-    if(followHistory != null){
-      followHistory.watchDuration = Duration(seconds: watchDurationSec).toHMSString();
-      HistoryService.instance.addOrUpdateHistory(followHistory);
+    if (followHistory != null) {
+      followHistory.watchDuration = current.watchDuration;
+      await HistoryService.instance.addOrUpdateHistory(followHistory);
     }
     await FollowService.instance.addFollow(current);
     followUser.refresh();
@@ -103,18 +109,33 @@ class FollowInfoController extends BasePageController<FollowUser> {
 
   Future<void> pasteFromClipboard() async {
     final content = await Utils.getClipboard();
-    if (content != null) {
+    if (content != null && !isClosed) {
       migrationUrlController.text = content;
     }
   }
 
+  bool _migrationPending = false;
+
   Future<void> parseAndMigrate() async {
-    final url = migrationUrlController.text.trim();
+    if (_migrationPending || pageLoadding.value) return;
+    _migrationPending = true;
+    try {
+      await _parseAndMigrate(migrationUrlController.text.trim());
+    } catch (error) {
+      if (!isClosed) handleError(error);
+    } finally {
+      _migrationPending = false;
+    }
+  }
+
+  Future<void> _parseAndMigrate(String url) async {
     if (url.isEmpty) {
       SmartDialog.showToast('链接不能为空');
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     final result = await UrlParse.instance.parse(url);
+    if (isClosed) return;
     if (result.isEmpty || result.first == '') {
       SmartDialog.showToast('无法解析此链接');
       return;
@@ -132,42 +153,39 @@ class FollowInfoController extends BasePageController<FollowUser> {
       return;
     }
 
-    final confirmed = await Get.dialog<bool>(AlertDialog(
-      title: const Text('确认迁移'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('从：${Sites.allSites[current.siteId]?.name}  房间号：${current.roomId}'),
-          const SizedBox(height: 8),
-          Text('到：${newSite.name}  房间号：$newRoomId'),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Get.back(result: false),
-          child: const Text('取消'),
-        ),
-        TextButton(
-          onPressed: () => Get.back(result: true),
-          child: const Text('确定'),
-        ),
-      ],
-    ));
-
-    if (confirmed != true) return;
+    final confirmed = await Utils.showAlertDialog(
+      '从：${Sites.allSites[current.siteId]?.name ?? current.siteId}  房间号：${current.roomId}\n'
+      '到：${newSite.name}  房间号：$newRoomId',
+      title: '确认迁移',
+    );
+    if (!confirmed || isClosed) return;
 
     await _migrateTo(newSite, newRoomId);
+    if (isClosed) return;
+    migrationUrlController.clear();
     SmartDialog.showToast('迁移成功');
   }
 
   @override
   Future<void> refreshData() async {
+    final current = followUser.value;
+    final site = Sites.allSites[current?.siteId];
+    if (_migrationPending || pageLoadding.value || current == null || site == null) return;
     pageLoadding.value = true;
-    var site = Sites.allSites[followUser.value?.siteId]!;
-    await _migrateTo(site, followUser.value!.roomId);
-    pageLoadding.value = false;
-    SmartDialog.showToast('已刷新用户信息');
+    try {
+      await _migrateTo(site, current.roomId);
+      SmartDialog.showToast('已刷新用户信息');
+    } catch (error) {
+      handleError(error);
+    } finally {
+      pageLoadding.value = false;
+    }
+  }
+
+  @override
+  void onClose() {
+    migrationUrlController.dispose();
+    super.onClose();
   }
 
   Future<void> _migrateTo(Site targetSite, String targetRoomId) async {
@@ -183,7 +201,8 @@ class FollowInfoController extends BasePageController<FollowUser> {
         userName: detail.userName,
         face: detail.userAvatar,
         addTime: current.addTime,
-        watchDuration: current.watchDuration,
+        syncDuration: current.syncDuration,
+        lastWatchTime: current.lastWatchTime,
         watchDurationSec: current.watchDurationSec,
         tag: current.tag,
         remark: current.remark,
@@ -207,6 +226,7 @@ class FollowInfoController extends BasePageController<FollowUser> {
       userName: detail.userName,
       face: detail.userAvatar,
       watchDuration: newFollow.watchDuration,
+      syncDuration: oldHistory?.syncDuration ?? newFollow.syncDuration,
       updateTime: DateTime.now(),
     );
     await HistoryService.instance.addOrUpdateHistory(newHistory);

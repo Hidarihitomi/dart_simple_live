@@ -8,6 +8,8 @@ export 'src/platforms/douyu/douyu_site.dart';
 export 'src/platforms/douyin/douyin_site.dart';
 export 'src/platforms/twitch/twitch_site.dart';
 export 'src/common/core_log.dart';
+export 'src/common/core_error.dart';
+export 'src/common/custom_interceptor.dart';
 export 'src/common/qr_status.dart';
 export 'src/model/live_message.dart';
 export 'src/platforms/bilibili/bilibili_danmaku.dart';

@@ -4,8 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:qr_flutter/qr_flutter.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/modules/sync/sync_qr_info.dart';
 import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/requests/sync_client_request.dart';
@@ -109,50 +108,21 @@ class LocalSyncController extends BaseController {
   }
 
   void showInfo() {
+    final service = SyncService.instance;
     Utils.showBottomSheet(
-      title: "本机信息",
-      child: Column(
-        children: [
-          Visibility(
-            visible: SyncService.instance.httpRunning.value,
-            child: GestureDetector(
-              onTap: () {
-                Get.back();
-              },
-              child: QrImageView(
-                data: SyncService.instance.ipAddress.value,
-                version: QrVersions.auto,
-                backgroundColor: Colors.white,
-                padding: AppStyle.edgeInsetsA12,
-                size: 200,
-              ),
-            ),
-          ),
-          AppStyle.vGap24,
-          Visibility(
-            visible: SyncService.instance.httpRunning.value,
-            child: Text(
-              '服务已启动：${SyncService.instance.ipAddress.value.split(';').map((e) => '$e:${SyncService.httpPort}').join('；')}',
-              textAlign: TextAlign.center,
-            ),
-          ),
-          Visibility(
-            visible: !SyncService.instance.httpRunning.value,
-            child: Text(
-              'HTTP服务未启动：${SyncService.instance.httpErrorMsg}，请尝试重启应用',
-              textAlign: TextAlign.center,
-            ),
-          ),
-          AppStyle.vGap12,
-          Visibility(
-            visible: SyncService.instance.httpRunning.value,
-            child: const Text(
-              "请使用其他Slive客户端扫描上方二维码\n建立连接后可选择需要同步的数据",
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
-      ),
+      title: '本机信息',
+      wrapContent: true,
+      child: Obx(() {
+        if (!service.httpRunning.value) {
+          return Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text('HTTP 服务未启动：${service.httpErrorMsg.value}，请尝试重启应用', textAlign: TextAlign.center));
+        }
+        final addresses = service.ipAddress.value;
+        final label =
+            addresses.split(';').where((e) => e.isNotEmpty).map((e) => '$e:${SyncService.httpPort}').join('；');
+        return SyncQrInfo(data: addresses, label: label, onTap: () => Get.back());
+      }),
     );
   }
 }

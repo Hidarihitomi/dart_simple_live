@@ -4,7 +4,6 @@ import 'package:archive/archive.dart';
 import 'package:fractional_indexing_dart/fractional_indexing_dart.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/event_bus.dart';
-import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/interface/sync_resource.dart';
@@ -22,7 +21,7 @@ class FollowBundle {
         tags = tags ?? [];
 }
 
-class FollowSyncResource implements SyncResource<FollowBundle> {
+class FollowSyncResource implements WatchSyncResource<FollowBundle> {
   @override
   String get fileName => "SimpleLive_follows.json";
 
@@ -46,7 +45,8 @@ class FollowSyncResource implements SyncResource<FollowBundle> {
     if (followFile == null || tagFile == null) return null;
 
     final followJsonData = jsonDecode(utf8.decode(followFile.content));
-    var followRemoteList = (followJsonData['data'] as List).map((e) => FollowUser.fromJson(e)).toList();
+    var followRemoteList =
+        (followJsonData['data'] as List).map((e) => FollowUser.fromJson(e)..syncDuration = 0).toList();
     final tagJsonData = jsonDecode(utf8.decode(tagFile.content));
     var tagRemoteList = (tagJsonData['data'] as List).map((e) => FollowUserTag.fromJson(e)).toList();
     return FollowBundle(
@@ -71,7 +71,7 @@ class FollowSyncResource implements SyncResource<FollowBundle> {
   @override
   void saveRemote(Archive archive, FollowBundle data) {
     final followBytes = utf8.encode(jsonEncode({
-      'data': data.follows.map((e) => e.toJson()).toList(),
+      'data': data.follows.map((e) => e.toJson()..['syncDuration'] = 0).toList(),
     }));
 
     archive.addFile(
@@ -96,6 +96,42 @@ class FollowSyncResource implements SyncResource<FollowBundle> {
   }
 
   @override
+  Future<void> Function() prepareCommit(FollowBundle local, FollowBundle outgoing, {required bool bidirectional}) {
+    final submitted = {for (final item in local.follows) item.id: (item, item.syncDuration)};
+    return () async {
+      final changed = <String, FollowUser>{};
+      for (var i = 0; i < outgoing.follows.length; i++) {
+        final item = outgoing.follows[i];
+        final entry = submitted[item.id];
+        if (entry == null) continue;
+        final (current, pending) = entry;
+        if (current.deleted != item.deleted) continue;
+        current.syncDuration -= pending;
+        if (!identical(item, current) && !current.deleted) {
+          // 复用关注列表中的对象，保留直播状态和上传期间新增的观看秒数。
+          current.watchDurationSec = item.watchDurationSec + current.syncDuration;
+          outgoing.follows[i] = current;
+        }
+        if (pending != 0) changed[item.id] = current;
+      }
+      final box = DBService.instance.followBox;
+      if (bidirectional) {
+        final merged = {for (final user in outgoing.follows) user.id: user};
+        for (final user in box.values) {
+          if (!identical(user, submitted[user.id]?.$1)) merged[user.id] = user;
+        }
+        for (final id in submitted.keys) {
+          if (!box.containsKey(id)) merged.remove(id);
+        }
+        await saveLocal(FollowBundle(follows: merged.values.toList(), tags: outgoing.tags));
+      } else {
+        changed.removeWhere((id, item) => !identical(box.get(id), item));
+        if (changed.isNotEmpty) await box.putAll(changed);
+      }
+    };
+  }
+
+  @override
   FollowBundle merge(
     FollowBundle local,
     FollowBundle remote,
@@ -103,7 +139,7 @@ class FollowSyncResource implements SyncResource<FollowBundle> {
     DateTime curLast = DateTime.fromMillisecondsSinceEpoch(
       LocalStorageService.instance.getValue(
         LocalStorageService.kWebDAVLastRecoverTime,
-        DateTime(2026, 1, 1).millisecondsSinceEpoch,
+        0,
       ),
     );
     var resFollows = _mergeFollowList(localList: local.follows, remoteList: remote.follows, curLast: curLast);
@@ -183,10 +219,10 @@ class FollowSyncResource implements SyncResource<FollowBundle> {
           }
         } else {
           // 两边都是正常记录，合并观看时长
-          localItem.watchDurationSec = remoteItem.watchDurationSec + localItem.syncDuration;
-          localItem.watchDuration = Duration(seconds: localItem.watchDurationSec).toHMSString();
-          localItem.syncDuration = 0;
-          result[localItem.id] = localItem;
+          // 不修改 Hive 中的活动对象，上传失败时仍可带原始增量重试。
+          result[localItem.id] = FollowUser.fromJson(localItem.toJson())
+            ..watchDurationSec = remoteItem.watchDurationSec + localItem.syncDuration
+            ..syncDuration = 0;
         }
       } else {
         // 仅本地有记录

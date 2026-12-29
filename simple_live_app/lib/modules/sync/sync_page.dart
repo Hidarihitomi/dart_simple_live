@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
-import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/routes/route_path.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 
 class SyncPage extends StatelessWidget {
@@ -34,51 +34,24 @@ class SyncPage extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "远程同步",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading('远程同步', first: true),
           SettingsCard(
-            child: Column(
-              children: [
-                ListTile(
-                  title: const Text("WebDAV"),
-                  leading: const Icon(Icons.cloud_upload_outlined),
-                  subtitle: const Text("通过WebDAV同步数据"),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kRemoteSyncWebDav);
-                  },
-                ),
-              ],
+            child: SettingsAction(
+              title: 'WebDAV',
+              leading: const Icon(Icons.cloud_upload_outlined),
+              subtitle: '通过 WebDAV 备份、恢复或同步数据',
+              onTap: () => Get.toNamed(RoutePath.kRemoteSyncWebDav),
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "局域网同步",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading('局域网同步'),
           SettingsCard(
-            child: Column(
-              children: [
-                ListTile(
-                  title: const Text("局域网同步"),
-                  subtitle: const Text("在局域网内同步数据"),
-                  leading: const Icon(Remix.device_line),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kLocalSync);
-                  },
-                ),
-              ],
+            child: SettingsAction(
+              title: '局域网同步',
+              leading: const Icon(Remix.device_line),
+              subtitle: '与同一局域网中的设备同步数据',
+              onTap: () => Get.toNamed(RoutePath.kLocalSync),
             ),
           ),
         ],

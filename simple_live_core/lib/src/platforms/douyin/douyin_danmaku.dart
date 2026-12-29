@@ -1,239 +1,254 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:simple_live_core/simple_live_core.dart';
-import 'package:simple_live_core/src/common/web_socket_util.dart';
-import 'package:simple_live_core/src/platforms/douyin/douyin_request_params.dart';
-import 'package:simple_live_core/src/platforms/douyin/proto/douyin.pb.dart';
-import 'package:simple_live_core/src/platforms/douyin/xbogus.dart';
+
+import 'douyin_request_params.dart';
+import 'proto/douyin.pb.dart' as pb;
 
 class DouyinDanmakuArgs {
   final String webRid;
   final String roomId;
   final String userId;
   final String cookie;
+  final bool allowed;
+  final bool Function()? isCurrent;
+  final Future<DouyinDanmakuArgs> Function(CancelToken)? loadPage;
 
   DouyinDanmakuArgs({
     required this.webRid,
     required this.roomId,
     required this.userId,
     required this.cookie,
+    this.allowed = true,
+    this.isCurrent,
+    this.loadPage,
   });
 
   @override
-  String toString() {
-    return json.encode({
-      "webRid": webRid,
-      "roomId": roomId,
-      "userId": userId,
-      "cookie": cookie,
+  String toString() => 'DouyinDanmakuArgs(room: $roomId)';
+}
+
+/// 使用公开房间页提供的访客信息，只接收当前场次的弹幕。
+class DouyinDanmaku extends LiveDanmaku {
+  DouyinDanmaku({Dio? client}) : _client = client ?? Dio(BaseOptions(connectTimeout: const Duration(seconds: 12)));
+
+  final Dio _client;
+  CancelToken? _token;
+  Timer? _timer;
+  static final _id = RegExp(r'^[1-9][0-9]{0,19}$');
+  static final _visitor = RegExp(r'^ttwid=(?!.*[";,\\])[!-~]{1,1024}$');
+  static const _unavailable = '抖音弹幕暂不可用，请刷新直播间';
+
+  @override
+  Future<void> start(dynamic args) async {
+    _cancel();
+    if (args is! DouyinDanmakuArgs || !args.allowed || !_id.hasMatch(args.roomId) || args.isCurrent?.call() == false) {
+      onClose?.call(_unavailable);
+      return;
+    }
+    final token = _token = CancelToken();
+    try {
+      // 房间 API 只提供视频信息时，等到需要弹幕再读取对应的房间网页。
+      final page = args.loadPage == null ? args : await args.loadPage!(token);
+      if (token.isCancelled || args.isCurrent?.call() == false) return;
+      if (!page.allowed ||
+          page.roomId != args.roomId ||
+          page.webRid != args.webRid ||
+          !_id.hasMatch(page.userId) ||
+          !_visitor.hasMatch(page.cookie)) {
+        onClose?.call(_unavailable);
+        return;
+      }
+      await _poll(page, token, _Batches());
+    } catch (_) {
+      if (!token.isCancelled) onClose?.call(_unavailable);
+    }
+  }
+
+  Future<void> _poll(DouyinDanmakuArgs room, CancelToken token, _Batches state) async {
+    bool active() => !token.isCancelled && room.isCurrent?.call() != false;
+    if (!active()) return;
+    Duration delay;
+    try {
+      final batch = await _fetch(room, token, state);
+      if (!active()) return;
+      delay = state.accept(batch, (message) {
+        if (active()) onMessage?.call(message);
+      }, () {
+        if (active()) onReady?.call();
+      });
+    } on DioException catch (error) {
+      if (!active()) return;
+      final status = error.response?.statusCode;
+      if (status == 429) {
+        onClose?.call('抖音弹幕请求过于频繁，请稍后刷新');
+        return;
+      }
+      if (status == 401 || status == 403) {
+        onClose?.call('抖音弹幕需要平台验证或授权');
+        return;
+      }
+      final transient = status == null
+          ? const {
+              DioExceptionType.connectionError,
+              DioExceptionType.connectionTimeout,
+              DioExceptionType.receiveTimeout,
+              DioExceptionType.sendTimeout,
+            }.contains(error.type)
+          : status >= 500;
+      if (!transient || state.failures >= 3) {
+        onClose?.call(_unavailable);
+        return;
+      }
+      if (state.failures == 0) onClose?.call('抖音弹幕连接中断，正在重试');
+      delay = Duration(seconds: 2 << state.failures++);
+    } catch (_) {
+      if (active()) {
+        token.cancel();
+        onClose?.call(_unavailable);
+      }
+      return;
+    }
+    if (!active()) return;
+    // 每次只保留一个请求，独立的取消标记避免长时间观看时累积旧请求的回调。
+    _timer = Timer(delay, () {
+      if (!active()) return;
+      final next = _token = CancelToken();
+      unawaited(_poll(room, next, state));
     });
+  }
+
+  Future<pb.Response> _fetch(DouyinDanmakuArgs room, CancelToken token, _Batches state) async {
+    final reply = await _client.get<ResponseBody>(
+      'https://live.douyin.com/webcast/im/fetch/',
+      cancelToken: token,
+      options: Options(
+        responseType: ResponseType.stream,
+        followRedirects: false,
+        receiveDataWhenStatusError: false,
+        receiveTimeout: const Duration(seconds: 12),
+        headers: {
+          'User-Agent': DouyinRequestParams.kDefaultUserAgent,
+          'Referer': 'https://live.douyin.com/',
+          'Accept': 'application/protobuffer, application/protobuf, application/octet-stream',
+          'Cookie': room.cookie,
+        },
+      ),
+      queryParameters: {
+        'aid': DouyinRequestParams.aidValue,
+        'app_name': 'douyin_web',
+        'live_id': '1',
+        'device_platform': 'web',
+        'language': 'zh-CN',
+        'browser_language': 'zh-CN',
+        'browser_platform': 'Win32',
+        'browser_name': 'simple_live',
+        'browser_version': '1.8.15',
+        'room_id': room.roomId,
+        'resp_content_type': 'protobuf',
+        'did_rule': '3',
+        'fetch_rule': '1',
+        'endpoint': 'live_pc',
+        'support_wrds': '1',
+        'user_unique_id': room.userId,
+        'im_path': '/webcast/im/fetch/',
+        'cursor': state.cursor,
+        'internal_ext': state.extension,
+        'last_rtt': '0',
+        'version_code': DouyinRequestParams.versionCodeValue,
+      },
+    );
+    final body = reply.data!;
+    final mime = reply.headers.value(Headers.contentTypeHeader)?.split(';').first.trim().toLowerCase();
+    if (reply.statusCode != 200 ||
+        !const {'application/protobuffer', 'application/protobuf', 'application/octet-stream'}.contains(mime)) {
+      // 错误页不必等待响应流清理才通知房间。取消本次请求可一并停止接收超时计时器。
+      unawaited(body.stream.listen(null).cancel());
+      throw const FormatException();
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in body.stream) {
+      if (bytes.length + chunk.length > 2 * 1024 * 1024) throw const FormatException();
+      bytes.add(chunk);
+    }
+    return pb.Response.fromBuffer(bytes.takeBytes());
+  }
+
+  void _cancel() {
+    _token?.cancel();
+    _token = null;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  Future<void> stop() async {
+    _cancel();
+    onReady = null;
+    onMessage = null;
+    onClose = null;
   }
 }
 
-class DouyinDanmaku implements LiveDanmaku {
-  @override
-  int heartbeatTime = 10 * 1000;
+class _Batches {
+  final _recent = <int>{};
+  String cursor = '';
+  String extension = '';
+  int failures = 0;
 
-  @override
-  Function(LiveMessage msg)? onMessage;
-  @override
-  Function(String msg)? onClose;
-  @override
-  Function()? onReady;
-  String serverUrl = "wss://webcast100-ws-web-lq.douyin.com/webcast/im/push/v2/";
-  late DouyinDanmakuArgs danmakuArgs;
-  WebScoketUtils? webScoketUtils;
-
-  @override
-  Future start(dynamic args) async {
-    danmakuArgs = args as DouyinDanmakuArgs;
-    var ts = DateTime.now().millisecondsSinceEpoch;
-    var uri = Uri.parse(serverUrl).replace(scheme: "wss", queryParameters: {
-      "app_name": "douyin_web",
-      "version_code": DouyinRequestParams.versionCodeValue,
-      "webcast_sdk_version": DouyinRequestParams.sdkVersion,
-      "update_version_code": DouyinRequestParams.sdkVersion,
-      "compress": "gzip",
-      // "internal_ext":
-      //     "internal_src:dim|wss_push_room_id:${danmakuArgs.roomId}|wss_push_did:${danmakuArgs.userId}|dim_log_id:20230626152702E8F63662383A350588E1|fetch_time:1687764422114|seq:1|wss_info:0-1687764422114-0-0|wrds_kvs:WebcastRoomRankMessage-1687764036509597990_InputPanelComponentSyncData-1687736682345173033_WebcastRoomStatsMessage-1687764414427812578",
-      "cursor": "h-1_t-${ts}_r-1_d-1_u-1",
-      "host": "https://live.douyin.com",
-      "aid": "6383",
-      "live_id": "1",
-      "did_rule": "3",
-      "debug": "false",
-      "maxCacheMessageNumber": "20",
-      "endpoint": "live_pc",
-      "support_wrds": "1",
-      "im_path": "/webcast/im/fetch/",
-      "user_unique_id": danmakuArgs.userId,
-      "device_platform": "web",
-      "cookie_enabled": "true",
-      "screen_width": "1920",
-      "screen_height": "1080",
-      "browser_language": "zh-CN",
-      "browser_platform": "Win32",
-      "browser_name": "Mozilla",
-      "browser_version": DouyinRequestParams.kDefaultUserAgent.replaceAll("Mozilla/", ""),
-      "browser_online": "true",
-      "tz_name": "Asia/Shanghai",
-      "identity": "audience",
-      "room_id": danmakuArgs.roomId,
-      "heartbeatDuration": "0",
-      //"signature": "00000000"
-    });
-
-    var sign = await getSignature(danmakuArgs.roomId, danmakuArgs.userId);
-
-    var url = "$uri&signature=$sign";
-    var backupUrl = url.replaceAll("webcast3-ws-web-lq", "webcast5-ws-web-lf");
-    webScoketUtils = WebScoketUtils(
-      url: url,
-      backupUrl: backupUrl,
-      headers: {
-        "User-Agent": DouyinRequestParams.kDefaultUserAgent,
-        "Cookie": danmakuArgs.cookie,
-        "Origin": "https://live.douyin.com"
-      },
-      heartBeatTime: heartbeatTime,
-      onMessage: (e) {
-        try {
-          decodeMessage(e);
-        } catch (e) {
-          CoreLog.error("douyin_danmaku_error$e");
-        }
-      },
-      onReady: () {
-        onReady?.call();
-        joinRoom(args);
-      },
-      onHeartBeat: () {
-        heartbeat();
-      },
-      onReconnect: () {
-        onClose?.call("与服务器断开连接，正在尝试重连");
-      },
-      onClose: (e) {
-        onClose?.call("服务器连接失败$e");
-      },
-    );
-    webScoketUtils?.connect();
-  }
-
-  @override
-  void heartbeat() {
-    var obj = PushFrame();
-    obj.payloadType = 'hb';
-    webScoketUtils?.sendMessage(obj.writeToBuffer());
-  }
-
-  void decodeMessage(List<int> args) {
-    // CoreLog.i(args.toString());
-
-    var wssPackage = PushFrame.fromBuffer(args);
-
-    var logId = wssPackage.logId;
-    var decompressed = gzip.decode(wssPackage.payload);
-    var payloadPackage = Response.fromBuffer(decompressed);
-    if (payloadPackage.needAck) {
-      sendAck(logId, payloadPackage.internalExt);
-      //return;
+  Duration accept(pb.Response batch, void Function(LiveMessage) emit, void Function() ready) {
+    final interval = batch.fetchInterval.toInt();
+    if (batch.cursor.isEmpty || batch.messagesList.length > 2048 || interval < 0 || interval > 60000) {
+      throw const FormatException();
     }
-    for (var msg in payloadPackage.messagesList) {
-      if (msg.method == 'WebcastChatMessage') {
-        unPackWebcastChatMessage(msg.payload);
-      } else if (msg.method == 'WebcastRoomUserSeqMessage') {
-        unPackWebcastRoomUserSeqMessage(msg.payload);
+    for (final field in [batch.cursor, batch.internalExt]) {
+      if (utf8.encode(field).length > 4096 || field.contains(RegExp(r'[\x00-\x1f\x7f]'))) throw const FormatException();
+    }
+    if (cursor.isEmpty || failures != 0) ready();
+    failures = 0;
+    extension = batch.internalExt;
+    if (cursor != batch.cursor) {
+      cursor = batch.cursor;
+      for (final entry in batch.messagesList) {
+        final id = entry.msgId.toInt();
+        if (id != 0 && _recent.contains(id)) continue;
+        final message = _decode(entry);
+        if (message == null) continue;
+        if (id != 0) _recent.add(id);
+        if (_recent.length > 1024) _recent.remove(_recent.first);
+        emit(message);
       }
     }
+    return Duration(milliseconds: interval < 1000 ? 1000 : interval);
   }
 
-  void unPackWebcastChatMessage(List<int> payload) {
-    var chatMessage = ChatMessage.fromBuffer(payload);
-    onMessage?.call(
-      LiveMessage(
-        type: LiveMessageType.chat,
-        color: LiveMessageColor.white,
-        //暂不知道具体怎么转换颜色
-        // color: chatMessage.common.fullScreenTextColor.
-        //     ? LiveMessageColor.white
-        //     : LiveMessageColor.numberToColor(color),
-        message: chatMessage.content,
-        userName: chatMessage.user.nickName,
-      ),
-    );
-  }
-
-  void unPackWebcastRoomUserSeqMessage(List<int> payload) {
-    var roomUserSeqMessage = RoomUserSeqMessage.fromBuffer(payload);
-
-    onMessage?.call(
-      LiveMessage(
-        type: LiveMessageType.online,
-        data: roomUserSeqMessage.totalUser.toInt(),
-        color: LiveMessageColor.white,
-        message: "",
-        userName: "",
-      ),
-    );
-  }
-
-  void sendAck(dynamic logId, String internalExt) {
-    var obj = PushFrame();
-    obj.payloadType = 'ack';
-    obj.logId = logId;
-    obj.payloadType = internalExt;
-    webScoketUtils?.sendMessage(obj.writeToBuffer());
-  }
-
-  void joinRoom(dynamic args) {
-    var obj = PushFrame();
-    obj.payloadType = 'hb';
-    webScoketUtils?.sendMessage(obj.writeToBuffer());
-  }
-
-  @override
-  Future stop() async {
-    onMessage = null;
-    onClose = null;
-    webScoketUtils?.close();
-  }
-
-  /// 获取Websocket签名
-  /// - [roomId] 房间ID, 例如：7382735338101328680
-  /// - [uniqueId] 用户唯一ID, 例如：7273033021933946427
-  /// 参考代码 hua/stream-rec
-  /// 自部署 https://github.com/SlotSun/simple_live_api
-  Future<String> getSignature(String roomId, String uniqueId) async {
+  LiveMessage? _decode(pb.Message entry) {
     try {
-      Map<String, dynamic> params = {
-        "live_id": "1",
-        "aid": "6383",
-        "version_code": DouyinRequestParams.versionCodeValue,
-        "webcast_sdk_version": DouyinRequestParams.sdkVersion,
-        "room_id": roomId,
-        "sub_room_id": "",
-        "sub_channel_id": "",
-        "did_rule": "3",
-        "user_unique_id": uniqueId,
-        "device_platform": "web",
-        "device_type": "",
-        "ac": "",
-        "identity": "audience",
-      };
-      String sigParam = params.entries.map((entry) => '${entry.key}=${entry.value}').join(',');
-      var md5SigParam = md5.convert(utf8.encode(sigParam)).toString();
-      var signature = generateXBogus(
-        md5SigParam,
-        1, // counter
-      );
-      return signature;
-    } catch (e) {
-      CoreLog.error(e);
-      return "";
-    } finally {}
+      if (entry.method == 'WebcastChatMessage') {
+        final chat = pb.ChatMessage.fromBuffer(entry.payload);
+        if (chat.content.trim().isEmpty) return null;
+        return LiveMessage(
+            type: LiveMessageType.chat,
+            color: LiveMessageColor.white,
+            message: chat.content,
+            userName: chat.user.nickName);
+      }
+      if (entry.method == 'WebcastRoomUserSeqMessage') {
+        final users = pb.RoomUserSeqMessage.fromBuffer(entry.payload);
+        if (!users.hasTotal() && !users.hasTotalUser()) return null;
+        return LiveMessage(
+            type: LiveMessageType.online,
+            color: LiveMessageColor.white,
+            data: (users.hasTotal() ? users.total : users.totalUser).toInt(),
+            message: '',
+            userName: '');
+      }
+    } catch (_) {
+      // 单条消息损坏时继续处理同批次的其他弹幕。
+    }
+    return null;
   }
 }

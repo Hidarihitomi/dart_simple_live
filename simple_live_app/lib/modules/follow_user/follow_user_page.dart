@@ -9,6 +9,7 @@ import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart'
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/widgets/coui/coui_surface.dart';
 import 'package:simple_live_app/widgets/filter_button.dart';
 import 'package:simple_live_app/widgets/follow_user_card.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
@@ -20,17 +21,23 @@ class FollowUserPage extends GetView<FollowUserController> {
 
   @override
   Widget build(BuildContext context) {
-    var count = MediaQuery.of(context).size.width ~/ 350;
-    if (count < 1) count = 1;
-    var c = MediaQuery.of(context).size.width ~/ 200;
-    if (c < 2) {
-      c = 2;
-    }
     return Scaffold(
       appBar: AppBar(
-        title: const Text("关注用户"),
+        title: const Text('关注'),
         actions: [
-          PopupMenuButton(
+          Obx(
+            () => FollowService.instance.updating.value
+                ? const SizedBox.square(
+                    dimension: 48,
+                    child:
+                        Center(child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+                  )
+                : IconButton(
+                    tooltip: '刷新关注', onPressed: controller.refreshData, icon: const Icon(Icons.refresh_rounded)),
+          ),
+          PopupMenuButton<int>(
+            tooltip: '更多操作',
+            icon: const Icon(Icons.more_horiz_rounded),
             itemBuilder: (context) {
               return const [
                 PopupMenuItem(
@@ -40,7 +47,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                     children: [
                       Icon(Remix.trophy_line),
                       AppStyle.hGap12,
-                      Text("赛事订阅"),
+                      Flexible(child: Text("赛事订阅")),
                     ],
                   ),
                 ),
@@ -51,7 +58,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                     children: [
                       Icon(Remix.blender_line),
                       AppStyle.hGap12,
-                      Text("模式切换"),
+                      Flexible(child: Text("模式切换")),
                     ],
                   ),
                 ),
@@ -62,7 +69,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                     children: [
                       Icon(Remix.sort_asc),
                       AppStyle.hGap12,
-                      Text("按序排列"),
+                      Flexible(child: Text("按序排列")),
                     ],
                   ),
                 ),
@@ -73,7 +80,7 @@ class FollowUserPage extends GetView<FollowUserController> {
                     children: [
                       Icon(Remix.heart_line),
                       AppStyle.hGap12,
-                      Text("关注设置"),
+                      Flexible(child: Text("关注设置")),
                     ],
                   ),
                 ),
@@ -92,104 +99,56 @@ class FollowUserPage extends GetView<FollowUserController> {
             },
           ),
         ],
-        leading: Obx(
-          () => FollowService.instance.updating.value
-              ? const IconButton(
-                  onPressed: null,
-                  icon: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                    ),
-                  ),
-                )
-              : IconButton(
-                  onPressed: () {
-                    controller.refreshData();
-                  },
-                  icon: const Icon(Icons.refresh),
-                ),
-        ),
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsL8,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Obx(
-                    () => SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Wrap(
-                        spacing: 12,
-                        children: controller.tagList.map(
-                          (option) {
-                            return FilterButton(
-                              text: option.tag,
-                              selected: controller.filterMode.value == option,
-                              onTap: () {
-                                controller.setFilterMode(option);
-                              },
-                            );
-                          },
-                        ).toList(),
-                      ),
+          Obx(
+            () => SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  for (final option in controller.tagList)
+                    FilterButton(
+                      text: option.tag,
+                      selected: controller.filterMode.value.id == option.id,
+                      onTap: () => controller.setFilterMode(option),
                     ),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           Expanded(
             child: KeepAliveWrapper(
-              child: Obx(
-                () {
-                  // temp
-                  final hide = AppSettingsController.instance.hideRemoveFollowButton.value;
-                  var mode = AppSettingsController.instance.followStyleNotGrid.value;
-                  var crossCount = mode ? count : c;
-                  var padding = mode ? null : AppStyle.edgeInsetsA12;
-                  double mainAxisSpacing = mode ? 0.0 : 12.0;
-                  return PageGridView(
-                    pageController: controller,
-                    padding: padding,
-                    firstRefresh: true,
-                    showPCRefreshButton: false,
-                    mainAxisSpacing: mainAxisSpacing,
-                    crossAxisSpacing: 12,
-                    crossAxisCount: crossCount,
-                    itemBuilder: (_, i) {
-                      var item = controller.list[i];
-                      var site = Sites.allSites[item.siteId]!;
-                      return mode
-                          ? FollowUserItem(
-                              item: item,
-                              onRemove: () {
-                                controller.removeFollow(item);
-                              },
-                              onTap: () {
-                                AppNavigator.toLiveRoomDetail(site: site, roomId: item.roomId);
-                              },
-                              onLongPress: () {
-                                // 长按弹出操作：设置标签或查看详情
-                                controller.showBottomMenu(item);
-                              },
-                            )
-                          : FollowUserCard(
-                              item,
-                              onFollowRemove: hide ? null : () => controller.removeFollow(item),
-                              onLongPress: () {
-                                // 长按弹出操作：设置标签或查看详情
-                                controller.showBottomMenu(item);
-                              },
-                            );
-                    },
-                  );
-                },
-              ),
+              child: Obx(() {
+                final settings = AppSettingsController.instance;
+                final hideRemove = settings.hideRemoveFollowButton.value;
+                final compact = settings.followStyleNotGrid.value;
+                return PageGridView(
+                  pageController: controller,
+                  preferredItemWidth: compact ? 380 : 180,
+                  firstRefresh: true,
+                  showPCRefreshButton: false,
+                  mainAxisSpacing: compact ? 8 : 12,
+                  itemBuilder: (_, i) {
+                    final item = controller.list[i];
+                    final remove = hideRemove ? null : () => controller.removeFollow(item);
+                    void showMenu() => controller.showBottomMenu(item);
+                    if (!compact) return FollowUserCard(item, onFollowRemove: remove, onLongPress: showMenu);
+                    return CouiSurface(
+                      child: FollowUserItem(
+                        item: item,
+                        onRemove: remove,
+                        onTap: () =>
+                            AppNavigator.toLiveRoomDetail(site: Sites.allSites[item.siteId]!, roomId: item.roomId),
+                        onLongPress: showMenu,
+                      ),
+                    );
+                  },
+                );
+              }),
             ),
           ),
         ],

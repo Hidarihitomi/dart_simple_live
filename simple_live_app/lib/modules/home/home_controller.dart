@@ -47,6 +47,7 @@ class HomeController extends GetxController with GetSingleTickerProviderStateMix
   @override
   void onClose() {
     streamSubscription?.cancel();
+    tabController.dispose();
     super.onClose();
   }
 }

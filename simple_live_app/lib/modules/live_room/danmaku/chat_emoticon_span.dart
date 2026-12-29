@@ -84,6 +84,8 @@ List<InlineSpan> buildChatMessageSpans(
           // 表情也看不到占位符，等于丢字
           errorBuilder: (_, __, ___) => Text(
             emoticon.name ?? kEmoticonFallbackText,
+            // WidgetSpan 会随正文整体缩放，内部文字无需再次应用系统字号。
+            textScaler: TextScaler.noScaling,
             style: style,
           ),
         ),

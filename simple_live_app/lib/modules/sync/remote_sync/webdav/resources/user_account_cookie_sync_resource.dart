@@ -27,11 +27,14 @@ class UserAccountCookieSyncResource implements SyncResource<List<Account>> {
 
   @override
   Future<void> saveLocal(List<Account> data) async {
-    // 这里会不会有风险？
-    await DBService.instance.accountBox.clear();
-    for (var item in data) {
-      await DBService.instance.addAccount(item);
-    }
+    final box = DBService.instance.accountBox;
+    // 全量恢复只采用备份里的站点，但站点的存储键仍由本机分配。
+    final accounts = _withLocalIds(box.values, _latestBySite(data));
+    final updates = {for (final account in accounts) account.id: account};
+    final removed = box.keys.where((key) => !updates.containsKey(key)).toList();
+    // 先批量写入，再移除不在恢复清单中的旧键，写入失败时原账号仍在。
+    await box.putAll(updates);
+    if (removed.isNotEmpty) await box.deleteAll(removed);
     EventBus.instance.emit(Constant.kUpdateAccount, 0);
   }
 
@@ -47,15 +50,32 @@ class UserAccountCookieSyncResource implements SyncResource<List<Account>> {
 
   @override
   List<Account> merge(List<Account> local, List<Account> remote) {
-    final map = {for (final item in local) item.siteId: item};
+    // 同时间戳时优先本机，远端独有的站点也参与合并。
+    return _withLocalIds(local, _latestBySite(local.followedBy(remote)));
+  }
 
-    for (final account in remote) {
-      final localAc = map[account.siteId]!;
-      if (account.updatedAt > localAc.updatedAt) {
-        map[account.siteId] = account;
-      }
+  Iterable<Account> _latestBySite(Iterable<Account> accounts) {
+    final latest = <String, Account>{};
+    for (final account in accounts) {
+      final current = latest[account.siteId];
+      if (current == null || account.updatedAt > current.updatedAt) latest[account.siteId] = account;
     }
-    List<Account> res = map.values.toList();
-    return res;
+    return latest.values;
+  }
+
+  List<Account> _withLocalIds(Iterable<Account> local, Iterable<Account> selected) {
+    final ids = {for (final account in local) account.siteId: account.id};
+    final used = ids.values.toSet();
+    var next = 0;
+    return selected.map((account) {
+      final localId = ids[account.siteId];
+      if (localId != null) return account.copyWith(id: localId);
+      if (used.add(account.id)) return account;
+      // 不同设备可能把同一个编号分给了不同平台。
+      while (!used.add(next.toString())) {
+        next++;
+      }
+      return account.copyWith(id: next.toString());
+    }).toList();
   }
 }

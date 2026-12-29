@@ -57,11 +57,8 @@ class RoutePath {
   /// 关注设置
   static const kSettingsFollow = "/settings/follow";
 
-  /// BiliBili Web登录
-  static const kBiliBiliWebLogin = "/settings/account/bilibili/web_login";
-
-  /// BiliBili 二维码登录
-  static const kBiliBiliQRLogin = "/settings/account/bilibili/qr_login";
+  /// 平台官方网页登录
+  static const kAccountWebLogin = "/settings/account/web_login";
 
   /// 二维码登录
   static const kAccountQRLogin = "/settings/account/qr_login/qr_login";

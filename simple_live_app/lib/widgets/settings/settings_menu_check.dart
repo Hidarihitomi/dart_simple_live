@@ -1,22 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:remixicon/remixicon.dart';
-import 'package:simple_live_app/app/app_style.dart';
-
-class _MenuCheckController<T> extends GetxController {
-  final RxList<T> selectedItems;
-
-  _MenuCheckController(List<T> initial) : selectedItems = RxList<T>.from(initial);
-
-  void toggle(T item) {
-    if (selectedItems.contains(item)) {
-      selectedItems.remove(item);
-    } else {
-      selectedItems.add(item);
-    }
-  }
-}
+import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 
 class SettingsMenuCheck<T> extends StatelessWidget {
   final String title;
@@ -47,45 +33,15 @@ class SettingsMenuCheck<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 这里需要状态管理，暂时不实现
-    final displayItemsCount = items.length;
-    final displaySelectedCount = initialSelection.length;
-
-    return ListTile(
-      visualDensity: VisualDensity.compact,
-      title: Text(
-        title,
-        style: Theme.of(context).textTheme.bodyLarge,
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: AppStyle.radius8,
-      ),
-      contentPadding: AppStyle.edgeInsetsL16.copyWith(right: 8),
-      subtitle: subtitle == null
-          ? null
-          : Text(
-              subtitle!,
-              style: Get.textTheme.bodySmall!.copyWith(color: Colors.grey),
-            ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '$displaySelectedCount/$displayItemsCount',
-            style: Theme.of(context).textTheme.bodyMedium!.copyWith(color: Colors.grey),
-          ),
-          AppStyle.hGap4,
-          const Icon(
-            Icons.chevron_right,
-            color: Colors.grey,
-          ),
-        ],
-      ),
-      onTap: _handleTap,
+    return SettingsAction(
+      title: title,
+      subtitle: subtitle,
+      value: itemsProvider == null ? '${initialSelection.length}/${items.length}' : null,
+      onTap: () => _handleTap(context),
     );
   }
 
-  Future<void> _handleTap() async {
+  Future<void> _handleTap(BuildContext context) async {
     List<T> menuItems;
     List<T> menuInitialSelection;
     if (itemsProvider != null) {
@@ -97,83 +53,56 @@ class SettingsMenuCheck<T> extends StatelessWidget {
         } else {
           menuInitialSelection = menuItems.toList();
         }
+      } catch (_) {
+        if (context.mounted) SmartDialog.showToast('加载选项失败，请稍后重试');
+        return;
       } finally {
-        SmartDialog.dismiss();
+        await SmartDialog.dismiss(status: SmartStatus.loading);
       }
     } else {
       menuItems = items;
       menuInitialSelection = initialSelection;
     }
 
-    if (menuItems.isEmpty) {
+    if (!context.mounted || menuItems.isEmpty) {
       return;
     }
 
-    _openMenu(Get.context!, menuItems, menuInitialSelection);
-  }
-
-  void _openMenu(BuildContext context, List<T> items, List<T> initialSelection) {
-    final controller = _MenuCheckController<T>(initialSelection);
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: false,
-      useSafeArea: true,
-      constraints: BoxConstraints(
-        maxWidth: 600,
+    final selection = RxList<T>.from(menuInitialSelection);
+    final result = await showCouiBottomSheet<List<T>>(
+      context,
+      title: modalTitle?.tr ?? title.tr,
+      shrinkWrap: true,
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: Builder(
+            builder: (sheetContext) => Obx(() => FilledButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(selection.toList()),
+                  child: Text("${confirmText ?? '确定'} (${selection.length})", textAlign: TextAlign.center),
+                ))),
       ),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(12),
-          topRight: Radius.circular(12),
-        ),
+      child: ListView.builder(
+        padding: EdgeInsets.zero,
+        shrinkWrap: true,
+        itemCount: menuItems.length,
+        itemBuilder: (_, index) {
+          final item = menuItems[index];
+          return Obx(() => CheckboxListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                value: selection.contains(item),
+                controlAffinity: ListTileControlAffinity.trailing,
+                title: Text(itemToString(item)),
+                onChanged: (checked) {
+                  if (checked == true) {
+                    selection.add(item);
+                  } else {
+                    selection.remove(item);
+                  }
+                },
+              ));
+        },
       ),
-      builder: (_) {
-        return SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                contentPadding: const EdgeInsets.only(
-                  left: 12,
-                ),
-                title: Text(
-                  modalTitle?.tr ?? title.tr,
-                ),
-                trailing: IconButton(
-                  onPressed: () {
-                    Get.back();
-                    onConfirm?.call(controller.selectedItems.toList());
-                  },
-                  icon: const Icon(Remix.delete_bin_line),
-                ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: items.map((item) {
-                      return Obx(() => CheckboxListTile(
-                            value: controller.selectedItems.contains(item),
-                            controlAffinity: ListTileControlAffinity.leading,
-                            title: Text(
-                              itemToString(item),
-                              style: Get.textTheme.bodyMedium,
-                            ),
-                            onChanged: (bool? selected) {
-                              controller.toggle(item);
-                            },
-                          ));
-                    }).toList(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
+    if (result != null && context.mounted) onConfirm?.call(result);
   }
 }

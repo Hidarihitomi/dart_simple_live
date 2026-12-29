@@ -3,6 +3,8 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/modules/settings/appstyle_settings/appstyle_setting_contorller.dart';
+import 'package:simple_live_app/widgets/coui/coui_theme.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
@@ -10,34 +12,43 @@ import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 class AppStyleSettingPage extends GetView<AppStyleSettingController> {
   const AppStyleSettingPage({super.key});
 
-  Widget trailingBuild({required Widget widget}) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Tooltip(
-          message: "重置为默认字体",
-          child: IconButton(
+  Widget _fontSettings() {
+    final font = controller.curFontModel.value;
+    if (font == null) return const SettingsAction(title: '暂无可用字体');
+    if (controller.fontState.value == DownloadState.downloading) {
+      return SettingsAction(
+        title: font.name,
+        trailing: const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    final ready = controller.fontState.value == DownloadState.downloaded;
+    return SettingsMenu(
+      title: font.name,
+      value: font,
+      valueMap: controller.fontMap,
+      onChanged: controller.onFontSelected,
+      trailing: Wrap(
+        spacing: 4,
+        alignment: WrapAlignment.end,
+        children: [
+          IconButton(
+            tooltip: '重置为默认字体',
             onPressed: controller.fontReset,
-            icon: Icon(Icons.settings_backup_restore_outlined),
+            icon: const Icon(Icons.settings_backup_restore_outlined),
           ),
-        ),
-        AppStyle.hGap4,
-        Visibility(
-          visible: controller.fontState.value == DownloadState.downloaded,
-          child: Tooltip(
-            message: "删除字体",
-            child: IconButton(
+          if (ready)
+            IconButton(
+              tooltip: '删除字体',
               onPressed: controller.fontDelete,
-              icon: Icon(Icons.delete_outline_outlined),
+              icon: const Icon(Icons.delete_outline_outlined),
             ),
+          IconButton(
+            tooltip: ready ? '应用字体' : '下载字体',
+            icon: Icon(ready ? Icons.check_circle_outline_outlined : Icons.download_outlined),
+            onPressed: ready ? controller.changeFontFamily : controller.downloadFont,
           ),
-        ),
-        Visibility(
-          visible: controller.fontState.value == DownloadState.downloaded,
-          child: AppStyle.hGap4,
-        ),
-        widget,
-      ],
+        ],
+      ),
     );
   }
 
@@ -47,16 +58,9 @@ class AppStyleSettingPage extends GetView<AppStyleSettingController> {
       appBar: AppBar(
         title: const Text("外观设置"),
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "显示主题",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("显示主题", first: true),
           SettingsCard(
             child: Obx(
               () => RadioGroup<int>(
@@ -67,43 +71,25 @@ class AppStyleSettingPage extends GetView<AppStyleSettingController> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    RadioListTile<int>(
-                      title: const Text(
-                        "跟随系统",
+                    for (final mode in const [
+                      ('跟随系统', Icons.brightness_auto_outlined),
+                      ('浅色模式', Icons.light_mode_outlined),
+                      ('深色模式', Icons.dark_mode_outlined),
+                    ].indexed)
+                      RadioListTile<int>(
+                        title: Text(mode.$2.$1),
+                        value: mode.$1,
+                        selected: controller.themeMode.value == mode.$1,
+                        controlAffinity: ListTileControlAffinity.trailing,
+                        contentPadding: AppStyle.edgeInsetsH16,
+                        secondary: Icon(mode.$2.$2),
                       ),
-                      visualDensity: VisualDensity.compact,
-                      value: 0,
-                      contentPadding: AppStyle.edgeInsetsH12,
-                    ),
-                    RadioListTile<int>(
-                      title: const Text(
-                        "浅色模式",
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      value: 1,
-                      contentPadding: AppStyle.edgeInsetsH12,
-                    ),
-                    RadioListTile<int>(
-                      title: const Text(
-                        "深色模式",
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      value: 2,
-                      contentPadding: AppStyle.edgeInsetsH12,
-                    ),
                   ],
                 ),
               ),
             ),
           ),
-          AppStyle.vGap12,
-          Padding(
-            padding: AppStyle.edgeInsetsA12,
-            child: Text(
-              "主题颜色",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("主题颜色"),
           SettingsCard(
             child: Obx(
               () => Column(
@@ -112,126 +98,73 @@ class AppStyleSettingPage extends GetView<AppStyleSettingController> {
                   SettingsSwitch(
                     value: controller.isDynamic.value,
                     title: "动态取色",
-                    onChanged: (e) {
-                      controller.setIsDynamic(e);
-                      Get.forceAppUpdate();
-                    },
+                    onChanged: controller.setIsDynamic,
                   ),
                   if (!controller.isDynamic.value) AppStyle.divider,
                   if (!controller.isDynamic.value)
                     Padding(
                       padding: AppStyle.edgeInsetsA12,
                       child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Color>[
-                          const Color(0xffEF5350),
-                          const Color(0xff3498db),
-                          const Color(0xffF06292),
-                          const Color(0xff9575CD),
-                          const Color(0xff26C6DA),
-                          const Color(0xff26A69A),
-                          const Color(0xffFFF176),
-                          const Color(0xffFF9800),
-                        ]
-                            .map(
-                              (e) => GestureDetector(
-                                onTap: () {
-                                  controller.setStyleColor(e.v);
-                                  Get.forceAppUpdate();
-                                },
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: e,
-                                    borderRadius: AppStyle.radius4,
-                                    border: Border.all(
-                                      color: Colors.grey.withAlpha(50),
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Obx(
-                                    () => Center(
-                                      child: Icon(
-                                        Icons.check,
-                                        color: controller.styleColor.value == e.v ? Colors.white : Colors.transparent,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            )
-                            .toList(),
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final entry in const {
+                            '蓝色': Color(CouiTheme.defaultBlue),
+                            '天蓝': Color(0xff3498db),
+                            '青色': Color(0xff26C6DA),
+                            '青绿': Color(0xff26A69A),
+                            '黄色': Color(0xffFFF176),
+                            '橙色': Color(0xffFF9800),
+                            '红色': Color(0xffEF5350),
+                            '粉色': Color(0xffF06292),
+                            '紫色': Color(0xff9575CD),
+                          }.entries)
+                            _colorOption(entry.key, entry.value),
+                        ],
                       ),
                     ),
                 ],
               ),
             ),
           ),
-          AppStyle.vGap12,
-          Padding(
-            padding: AppStyle.edgeInsetsA12,
-            child: Text(
-              "字体设置",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("字体设置"),
           SettingsCard(
-            child: Obx(
-              () => SettingsMenu(
-                title: controller.curFontModel.value!.name,
-                value: controller.curFontModel.value!,
-                valueMap: controller.fontMap,
-                onChanged: (e) {
-                  controller.onFontSelected(e);
-                },
-                trailing: Obx(() {
-                  switch (controller.fontState.value) {
-                    case DownloadState.notDownloaded:
-                      return trailingBuild(
-                        widget: Tooltip(
-                          message: "下载字体",
-                          child: IconButton(
-                            icon: const Icon(Icons.download_outlined),
-                            onPressed: () => controller.downloadFont(),
-                          ),
-                        ),
-                      );
-
-                    case DownloadState.downloading:
-                      return trailingBuild(
-                        widget: SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      );
-                    case DownloadState.downloaded:
-                      return trailingBuild(
-                        widget: Tooltip(
-                          message: "应用字体",
-                          child: IconButton(
-                            icon: const Icon(Icons.check_circle_outline_outlined),
-                            onPressed: () => controller.changeFontFamily(),
-                          ),
-                        ),
-                      );
-                  }
-                }),
-              ),
-            ),
+            child: Obx(_fontSettings),
           ),
         ],
       ),
     );
   }
-}
 
-extension ColorExt on Color {
-  static int _floatToInt8(double x) {
-    return (x * 255.0).round() & 0xff;
+  Widget _colorOption(String name, Color color) {
+    final selected = controller.styleColor.value == color.toARGB32();
+    return Semantics(
+      label: name,
+      selected: selected,
+      button: true,
+      child: InkResponse(
+        onTap: () => controller.setStyleColor(color.toARGB32()),
+        radius: 24,
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(width: 2, color: selected ? color : Colors.transparent),
+            ),
+            padding: const EdgeInsets.all(2),
+            child: DecoratedBox(
+              decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+              child: selected
+                  ? Icon(Icons.check_rounded,
+                      size: 19, color: color.computeLuminance() > 0.35 ? Colors.black : Colors.white)
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
   }
-
-  int get v => _floatToInt8(a) << 24 | _floatToInt8(r) << 16 | _floatToInt8(g) << 8 | _floatToInt8(b) << 0;
 }

@@ -186,8 +186,8 @@ class LiveSuperChatMessage {
       "face": face,
       "message": message,
       "price": price,
-      "startTime": startTime,
-      "endTime": endTime,
+      "startTime": startTime.toUtc().toIso8601String(),
+      "endTime": endTime.toUtc().toIso8601String(),
       "backgroundColor": backgroundColor,
       "backgroundBottomColor": backgroundBottomColor,
     });

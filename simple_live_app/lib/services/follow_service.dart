@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:fractional_indexing_dart/fractional_indexing_dart.dart';
 import 'package:get/get.dart';
@@ -23,8 +22,9 @@ import 'package:simple_live_app/app/utils/extensions/string_normalizer.dart';
 import 'package:simple_live_app/models/db/follow_snapshot.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
-import 'package:simple_live_app/models/db/history.dart';
+import 'package:simple_live_app/modules/follow_user/follow_text_dialog.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/widgets/coui/coui_dialog.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -75,8 +75,8 @@ class FollowService extends GetxService {
   @override
   Future<void> onInit() async {
     subscription = EventBus.instance.listen(Constant.kUpdateFollow, (data) {
-      if (data is History) {
-        updateFollowHistory(data);
+      if (data is ({String room, int seconds})) {
+        updateFollowHistory(data.room, data.seconds);
       } else {
         loadData(updateStatus: false);
       }
@@ -299,18 +299,13 @@ class FollowService extends GetxService {
   }
 
   // 更新关注的历史记录
-  Future<void> updateFollowHistory(History history) async {
-    var follow = followList.where((follow) => follow.id == history.id).firstOrNull;
-    if (follow == null) {
-      return;
-    } else {
-      // sync watch-part between history and follow
-      follow.syncDuration = history.syncDuration;
-      follow.watchDuration = history.watchDuration;
-      follow.watchDurationSec = history.watchDuration!.toDuration().inSeconds;
-      await addFollow(follow);
-    }
-    Log.i("已更新当前播放的观看时长：${follow.watchDurationSec}");
+  Future<void> updateFollowHistory(String room, int seconds) async {
+    final follow = followList.firstWhereOrNull((item) => item.id == room);
+    if (follow == null || seconds <= 0) return;
+    // 关注和历史可以单独上传，两者已同步的基准时间可能不同。
+    follow.syncDuration += seconds;
+    follow.watchDurationSec += seconds;
+    await addFollow(follow);
   }
 
   void initTimer() {
@@ -660,92 +655,20 @@ class FollowService extends GetxService {
     }
   }
 
-  void exportText() {
+  Future<void> exportText() async {
     if (followList.isEmpty) {
       SmartDialog.showToast("列表为空");
       return;
     }
-    var content = generateJson();
-    Get.dialog(
-      AlertDialog(
-        title: const Text("导出为文本"),
-        content: TextField(
-          controller: TextEditingController(text: content),
-          decoration: const InputDecoration(
-            border: OutlineInputBorder(),
-          ),
-          minLines: 5,
-          maxLines: 8,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Get.back();
-            },
-            child: const Text("关闭"),
-          ),
-          TextButton(
-            onPressed: () {
-              Utils.copyToClipboard(content);
-              Get.back();
-            },
-            child: const Text("复制"),
-          ),
-        ],
-      ),
-    );
+    final copied = await showCouiDialog<bool>(FollowTextDialog.exportText(generateJson()));
+    if (copied == true) SmartDialog.showToast('已复制到剪贴板');
   }
 
-  void inputText() async {
-    final TextEditingController textController = TextEditingController();
-    await Get.dialog(
-      AlertDialog(
-        title: const Text("从文本导入"),
-        content: TextField(
-          controller: textController,
-          decoration: const InputDecoration(
-            border: OutlineInputBorder(),
-            hintText: "请输入内容",
-          ),
-          minLines: 5,
-          maxLines: 8,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Get.back();
-            },
-            child: const Text("关闭"),
-          ),
-          TextButton(
-            onPressed: () async {
-              var content = await Utils.getClipboard();
-              if (content != null) {
-                textController.text = content;
-              }
-            },
-            child: const Text("粘贴"),
-          ),
-          TextButton(
-            onPressed: () async {
-              if (textController.text.isEmpty) {
-                SmartDialog.showToast("内容为空");
-                return;
-              }
-              try {
-                await inputJson(textController.text);
-                SmartDialog.showToast("导入成功");
-                Get.back();
-                loadData();
-              } catch (e) {
-                SmartDialog.showToast("导入失败，请检查内容是否正确");
-              }
-            },
-            child: const Text("导入"),
-          ),
-        ],
-      ),
-    );
+  Future<void> inputText() async {
+    final imported = await showCouiDialog<bool>(FollowTextDialog.importText(onImport: inputJson));
+    if (imported != true) return;
+    SmartDialog.showToast('导入成功');
+    await loadData();
   }
 
   String generateJson() {
@@ -809,7 +732,7 @@ class FollowService extends GetxService {
       var historyItem = historyListTemp.where((history) => follow.id == history.id).firstOrNull;
       // 用户可能存在删除历史记录可能
       if (historyItem != null) {
-        follow.watchDurationSec = historyItem.watchDuration!.toDuration().inSeconds;
+        follow.watchDurationSec = historyItem.watchDuration?.toDuration().inSeconds ?? 0;
       }
       await DBService.instance.addFollow(follow);
     }

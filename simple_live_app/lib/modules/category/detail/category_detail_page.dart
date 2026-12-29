@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/category/detail/category_detail_controller.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/live_room_card.dart';
@@ -12,10 +11,6 @@ class CategoryDetailPage extends GetView<CategoryDetailController> {
 
   @override
   Widget build(BuildContext context) {
-    var c = MediaQuery.of(context).size.width ~/ 200;
-    if (c < 2) {
-      c = 2;
-    }
     return Scaffold(
       appBar: AppBar(
         title: Text(controller.subCategory.name),
@@ -23,11 +18,7 @@ class CategoryDetailPage extends GetView<CategoryDetailController> {
       body: KeepAliveWrapper(
         child: PageGridView(
           pageController: controller,
-          padding: AppStyle.edgeInsetsA12,
           firstRefresh: true,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          crossAxisCount: c,
           itemBuilder: (_, i) {
             var item = controller.list[i];
             return LiveRoomCard(controller.site, item);

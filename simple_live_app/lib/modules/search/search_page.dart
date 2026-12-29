@@ -1,7 +1,7 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/app_style.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/modules/home/site_tabs.dart';
 import 'package:simple_live_app/modules/search/search_controller.dart';
 import 'package:simple_live_app/modules/search/search_list_view.dart';
 
@@ -10,97 +10,107 @@ class SearchPage extends GetView<AppSearchController> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final search = controller.searchController;
+    final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
+    void submit() {
+      FocusScope.of(context).unfocus();
+      controller.doSearch();
+    }
+
     return Scaffold(
       appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: TextField(
-          controller: controller.searchController,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: "搜点什么吧",
-            border: OutlineInputBorder(
-              borderRadius: AppStyle.radius24,
-            ),
-            contentPadding: AppStyle.edgeInsetsH12,
-            prefixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  onPressed: Get.back,
-                  icon: const Icon(Icons.arrow_back),
-                ),
-                Obx(
-                  () => DropdownButton<int>(
-                    underline: const SizedBox(),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 0,
-                        child: Text("房间"),
+        titleSpacing: 0,
+        title: Material(
+          color: colors.surfaceContainerHigh,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: LayoutBuilder(builder: (context, constraints) {
+            // A pushed route also needs room for the back arrow. Reserve space
+            // for the clear button without collapsing the editable text.
+            final compact = constraints.maxWidth < 220 || largeType;
+            return SizedBox(
+              height: largeType ? 48 : 40,
+              child: Row(
+                children: [
+                  Obx(() {
+                    final mode = controller.searchMode.value;
+                    final label = mode == 0 ? '房间' : '主播';
+                    return PopupMenuButton<int>(
+                      tooltip: '搜索类型，当前$label',
+                      position: PopupMenuPosition.under,
+                      onSelected: (value) {
+                        if (mode == value) return;
+                        controller.searchMode.value = value;
+                        controller.doSearch();
+                      },
+                      itemBuilder: (_) => [
+                        CheckedPopupMenuItem(value: 0, checked: mode == 0, child: const Text('房间')),
+                        CheckedPopupMenuItem(value: 1, checked: mode == 1, child: const Text('主播')),
+                      ],
+                      child: SizedBox(
+                        height: double.infinity,
+                        child: Row(
+                          children: [
+                            const SizedBox(width: 10),
+                            if (compact)
+                              Icon(mode == 0 ? Icons.live_tv_rounded : Icons.person_outline_rounded,
+                                  size: 18, color: colors.onSurface)
+                            else
+                              Text(label, style: Theme.of(context).textTheme.bodyMedium),
+                            Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: colors.onSurfaceVariant),
+                          ],
+                        ),
                       ),
-                      DropdownMenuItem(
-                        value: 1,
-                        child: Text("主播"),
+                    );
+                  }),
+                  VerticalDivider(width: compact ? 10 : 16, indent: 12, endIndent: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: search,
+                      autofocus: true,
+                      textInputAction: TextInputAction.search,
+                      decoration: const InputDecoration(
+                        hintText: '输入关键词',
+                        isCollapsed: true,
+                        filled: false,
+                        border: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        enabledBorder: InputBorder.none,
                       ),
-                    ],
-                    value: controller.searchMode.value,
-                    onChanged: (e) {
-                      controller.searchMode.value = e ?? 0;
-                      controller.doSearch();
-                    },
+                      onChanged: (value) {
+                        if (value.trim().isEmpty) controller.doSearch();
+                      },
+                      onSubmitted: (_) => submit(),
+                    ),
                   ),
-                ),
-                AppStyle.hGap8,
-              ],
-            ),
-            suffixIcon: IconButton(
-              onPressed: controller.doSearch,
-              icon: const Icon(Icons.search),
-            ),
-          ),
-          onSubmitted: (e) {
-            controller.doSearch();
-          },
-        ),
-        bottom: TabBar(
-          controller: controller.tabController,
-          padding: EdgeInsets.zero,
-          tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
-              .map(
-                (e) => Tab(
-                  //text: e.name,
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        e.logo,
-                        width: 24,
-                      ),
-                      AppStyle.hGap8,
-                      Text(e.name),
-                    ],
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: search,
+                    builder: (_, value, child) => value.text.isEmpty
+                        ? const SizedBox(width: 12)
+                        : IconButton(
+                            onPressed: controller.clearSearch,
+                            tooltip: '清空输入',
+                            icon: Icon(Icons.cancel_rounded, size: 18, color: colors.onSurfaceVariant),
+                          ),
                   ),
-                ),
-              )
-              .toList(),
-          labelPadding: AppStyle.edgeInsetsH20,
-          isScrollable: true,
-          indicatorSize: TabBarIndicatorSize.label,
+                ],
+              ),
+            );
+          }),
         ),
+        actions: [
+          if (MediaQuery.sizeOf(context).width < 320 || largeType)
+            IconButton(onPressed: submit, tooltip: '搜索', icon: const Icon(Icons.search_rounded))
+          else
+            TextButton(onPressed: submit, child: const Text('搜索')),
+        ],
+        bottom: SiteTabs(controller: controller.tabController),
       ),
       body: TabBarView(
         physics: const NeverScrollableScrollPhysics(),
         controller: controller.tabController,
-        children: Sites.supportSites
-            .map((e) => SearchListView(
-                      e.id,
-                    )
-                // (e) => e.id == Constant.kDouyin
-                //     ? const DouyinSearchView()
-                //     : SearchListView(
-                //         e.id,
-                //       ),
-                )
-            .toList(),
+        children: [for (final site in Sites.supportSites) SearchListView(site.id)],
       ),
     );
   }

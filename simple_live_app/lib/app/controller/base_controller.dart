@@ -48,6 +48,16 @@ class BaseController extends GetxController {
   void onLogout() {}
 }
 
+/// Apply the items and the end-of-list flag together after checking the request generation.
+class PageData<T> {
+  const PageData(this.items, {this.hasMore = false});
+
+  final List<T> items;
+  final bool hasMore;
+}
+
+enum NextPageState { idle, loading, failed, noNewItems }
+
 class BasePageController<T> extends BaseController {
   final ScrollController scrollController = ScrollController();
   final EasyRefreshController easyRefreshController = EasyRefreshController();
@@ -58,52 +68,95 @@ class BasePageController<T> extends BaseController {
   var canLoadMore = false.obs;
   var list = <T>[].obs;
 
-  Future refreshData() async {
+  final nextPageState = NextPageState.idle.obs;
+
+  /// Only rotating feeds may contain an entire page of already displayed items.
+  int get duplicatePageRetries => 0;
+
+  int _generation = 0;
+
+  /// A new query invalidates pending pages on every platform, including hidden tabs.
+  void resetPages() {
+    _generation++;
+    nextPageState.value = NextPageState.idle;
     currentPage = 1;
-    list.value = [];
+    loadding = false;
+    pageLoadding.value = false;
+    canLoadMore.value = false;
+    pageEmpty.value = false;
+    pageError.value = false;
+    errorMsg.value = '';
+    notLogin.value = false;
+    list.clear();
+  }
+
+  Future refreshData() async {
+    resetPages();
     await loadData();
   }
 
   Future loadData() async {
+    if (loadding || isClosed || pageEmpty.value || (currentPage > 1 && !canLoadMore.value)) return;
+    final generation = _generation;
+    final firstPage = currentPage;
+    loadding = true;
     try {
-      if (loadding) return;
-      loadding = true;
       pageError.value = false;
       pageEmpty.value = false;
       notLogin.value = false;
-      pageLoadding.value = currentPage == 1;
-
-      var result = await getData(currentPage, pageSize);
-      //是否可以加载更多
-      if (result.isNotEmpty) {
-        currentPage++;
-        canLoadMore.value = true;
-        pageEmpty.value = false;
-      } else {
-        canLoadMore.value = false;
-        if (currentPage == 1) {
-          pageEmpty.value = true;
+      pageLoadding.value = firstPage == 1;
+      if (firstPage > 1) nextPageState.value = NextPageState.loading;
+      while (true) {
+        final page = currentPage;
+        final result = await getData(page, pageSize);
+        if (_generation != generation || isClosed) return;
+        final items = filterPage(result.items);
+        if (page > 1 && items.isEmpty && result.items.isNotEmpty && result.hasMore && duplicatePageRetries > 0) {
+          currentPage = page + 1;
+          if (page - firstPage < duplicatePageRetries) continue;
+          nextPageState.value = NextPageState.noNewItems;
+          return;
         }
-      }
-      // 赋值数据
-      if (currentPage == 1) {
-        list.value = result;
-      } else {
-        list.addAll(result);
+        canLoadMore.value = result.hasMore && items.isNotEmpty;
+        pageEmpty.value = page == 1 && items.isEmpty;
+        if (page == 1) {
+          list.assignAll(items);
+        } else {
+          list.addAll(items);
+        }
+        if (items.isNotEmpty) currentPage = page + 1;
+        nextPageState.value = NextPageState.idle;
+        break;
       }
     } catch (e) {
-      handleError(e, showPageError: currentPage == 1);
+      if (_generation == generation && !isClosed) {
+        if (firstPage > 1) nextPageState.value = NextPageState.failed;
+        handleError(e, showPageError: firstPage == 1);
+      }
     } finally {
-      loadding = false;
-      pageLoadding.value = false;
+      if (_generation == generation && !isClosed) {
+        loadding = false;
+        pageLoadding.value = false;
+      }
     }
   }
 
-  Future<List<T>> getData(int page, int pageSize) async {
-    return [];
+  @override
+  void onClose() {
+    scrollController.dispose();
+    easyRefreshController.dispose();
+    super.onClose();
+  }
+
+  /// Only called for a response that still belongs to the active query.
+  List<T> filterPage(List<T> items) => items;
+
+  Future<PageData<T>> getData(int page, int pageSize) async {
+    return PageData(<T>[]);
   }
 
   void scrollToTopOrRefresh() {
+    if (!scrollController.hasClients) return;
     if (scrollController.offset > 0) {
       scrollController.animateTo(
         0,

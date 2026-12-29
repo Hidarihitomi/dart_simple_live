@@ -363,7 +363,6 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncAccountRequest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
-      Log.d('_syncAccountRequest: $body');
       var jsonBody = json.decode(body);
       // 收发迁移至 account
       Account account = Account.fromJson(jsonBody);

@@ -30,11 +30,8 @@ class BiliBiliDanmakuArgs {
   String toString() {
     return json.encode({
       "roomId": roomId,
-      "token": token,
       "serverHost": serverHost,
-      "buvid": buvid,
       "uid": uid,
-      "cookie": cookie,
     });
   }
 }
@@ -56,7 +53,8 @@ class BiliBiliDanmaku implements LiveDanmaku {
   late BiliBiliDanmakuArgs danmakuArgs;
   @override
   Future start(dynamic args) async {
-    danmakuArgs = args as BiliBiliDanmakuArgs;
+    if (args is! BiliBiliDanmakuArgs) return;
+    danmakuArgs = args;
     webScoketUtils = WebScoketUtils(
       url: "wss://${args.serverHost}/sub",
       heartBeatTime: heartbeatTime,

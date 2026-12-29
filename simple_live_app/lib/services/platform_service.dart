@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
@@ -9,7 +8,7 @@ import 'package:simple_live_app/app/event_bus.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/models/db/account.dart';
-import 'package:simple_live_app/requests/common_request.dart';
+import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/safe_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -17,65 +16,210 @@ import 'package:simple_live_core/simple_live_core.dart';
 class PlatformService extends GetxService {
   static PlatformService get instance => Get.find<PlatformService>();
 
-  StreamSubscription<dynamic>? subscription;
+  static const _platforms = [Constant.kBiliBili, Constant.kDouyu, Constant.kDouyin, Constant.kHuya];
+  final accountList = <Account>[].obs;
+  final _requests = <String, Object>{};
+  int _restoreVersion = 0;
+  StreamSubscription<dynamic>? _subscription;
+  Worker? _lockWorker;
 
-  RxList<Account> accountList = RxList();
+  // Get.put 会调用 onInit，启动只等本地数据，联网校验在后台进行。
+  late final Future<void> ready = _initialize();
 
-  Future<void> _initAccount() async {
-    accountList.value = await SafeService.instance.getDecodeAccounts();
-    // 加密模式, 未登录->跳过cookie使用/登录->解码
-    if (AppSettingsController.instance.appSafeEnable.value && !AppSettingsController.instance.appStoreKey.value) {
-      return;
-    }
-    // 自动更新
-    for (var account in accountList) {
-      accountLogin(account);
+  Future<void> _initialize() async {
+    _updateDouyinAttr();
+    final settings = AppSettingsController.instance;
+    var locked = SafeService.instance.accountsLocked;
+    _lockWorker = everAll([settings.appSafeEnable, settings.appStoreKey], (_) {
+      final next = SafeService.instance.accountsLocked;
+      if (locked == next) return;
+      locked = next;
+      unawaited(_onAccountUpdate(0));
+    });
+    _subscription = EventBus.instance.listen(Constant.kUpdateAccount, _onAccountUpdate);
+    await _restoreAccounts();
+  }
+
+  Future<void> _onAccountUpdate(dynamic event) async {
+    try {
+      if (event is Account) {
+        // 设备间同步的 ID 可能不同，只使用本地的对应平台记录。
+        final local = accountList.firstWhereOrNull((item) => item.siteId == event.siteId);
+        if (local != null) await accountLogin(local.copyWith(credential: event.credential));
+      } else if (event == 0 || event == AccountUpdate.reset) {
+        // 上锁和显式重置终止正在进行的扫码。普通重读或旧账号失效不应中断新登录。
+        if (event == AccountUpdate.reset || SafeService.instance.accountsLocked) {
+          for (final id in _platforms) {
+            Sites.allSites[id]!.liveSite.cancelQRCode();
+          }
+        }
+        await _restoreAccounts();
+      }
+    } catch (_) {
+      Log.w('账号状态同步失败');
     }
   }
 
-  // 更新指定的站点账户数据
-  Future<void> updateAccount(Account ac) async {
-    accountList.assignAll(
-      accountList.map((a) => a.id == ac.id ? ac : a).toList(),
-    );
-    accountList.refresh();
-    await SafeService.instance.encodeAccount(ac);
+  bool _hasCredential(String credential) {
+    if (credential.trim().isEmpty) return false;
+    try {
+      final data = jsonDecode(credential);
+      final cookie = data is Map ? data['cookie'] : null;
+      return cookie is String && cookie.trim().isNotEmpty;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<void> _restoreAccounts() async {
+    final version = ++_restoreVersion;
+    _requests.clear();
+    final safe = SafeService.instance;
+    final accounts = await safe.getDecodeAccounts();
+    if (version != _restoreVersion) return;
+    final ids = accounts.map((ac) => ac.id).toSet();
+    final restored = <Account>[];
+    for (final (index, siteId) in _platforms.indexed) {
+      var account = accounts.firstWhereOrNull((ac) => ac.siteId == siteId);
+      if (account == null) {
+        // 旧库可能只有部分平台，新增空记录不能覆盖已有 ID 和远端的更新时间。
+        var id = index;
+        while (ids.contains(id.toString())) {
+          id++;
+        }
+        ids.add(id.toString());
+        account = Account(
+          id: id.toString(),
+          siteId: siteId,
+          credential: '',
+          isActive: false,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+          updatedAt: 0,
+        );
+        if (!safe.accountsLocked) await DBService.instance.addAccount(account.copyWith());
+        if (version != _restoreVersion) return;
+      }
+      if (safe.accountsLocked || !_hasCredential(account.credential)) {
+        account = account.copyWith(userName: '', avatar: '', uid: '', credential: '', isActive: false);
+      }
+      restored.add(account);
+    }
+    for (final account in restored) {
+      final site = Sites.allSites[account.siteId]!.liveSite;
+      if (account.isActive) {
+        try {
+          site.setSiteAttrs(account.credential);
+          continue;
+        } catch (_) {
+          // 备份中的平台附加字段可能无法解析，不应阻断其他平台启动。
+          Log.w('账号附加信息不可用，等待重新验证');
+        }
+      }
+      site.clearAccount();
+    }
+    accountList.assignAll(restored);
+    for (final account in restored) {
+      if (account.credential.isNotEmpty && !_requests.containsKey(account.siteId)) {
+        unawaited(_verifyOnStartup(account));
+      }
+    }
+  }
+
+  Future<void> _verifyOnStartup(Account account) async {
+    try {
+      await verifyAccount(account);
+    } catch (_) {
+      // 网络暂不可用或已被新操作取代，保留上次成功写入的账号。
+    }
+  }
+
+  Account _current(Account ac) {
+    if (SafeService.instance.accountsLocked) throw StateError('账号已锁定');
+    return accountList.firstWhere((item) => item.siteId == ac.siteId && item.id == ac.id);
+  }
+
+  void _replace(Account ac) {
+    final index = accountList.indexWhere((item) => item.siteId == ac.siteId && item.id == ac.id);
+    if (index >= 0) accountList[index] = ac;
   }
 
   Future<void> accountLogout(Account ac) async {
-    var logout = ac.copyWith(
-      id: ac.id,
+    final current = _current(ac);
+    final request = _requests[ac.siteId] = Object();
+    final logout = current.copyWith(
       userName: '',
+      avatar: '',
+      uid: '',
       credential: '',
       isActive: false,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
-    await updateAccount(logout);
+    bool pending() => _requests[ac.siteId] == request;
+    await SafeService.instance.encodeAccount(logout, canCommit: pending);
+    if (!pending()) return;
+    Sites.allSites[ac.siteId]!.liveSite
+      ..cancelQRCode()
+      ..clearAccount();
+    _replace(logout);
   }
 
-  Future<bool> accountLogin(Account ac) async {
-    var site = Sites.allSites[ac.siteId]!;
-    AccountInfo info = await site.liveSite.getAccountInfo(credential: ac.credential);
-    var resAc = ac.copyWith(
-      userName: info.name,
-      avatar: info.avatar,
-      uid: info.uid,
-      credential: info.credential,
-      isActive: info.isValid,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-    );
-    if (!info.isValid) {
-      SmartDialog.showToast('${site.name}账号失效，请重新设置');
-    } else {
-      site.liveSite.setSiteAttrs(resAc.credential);
-      await updateAccount(resAc);
+  Future<bool> accountLogin(Account ac, {bool Function()? canCommit}) async {
+    try {
+      return await _authenticate(ac, canCommit: canCommit, verifying: false);
+    } catch (_) {
+      // 由发起登录的界面提示，避免记录请求参数或凭据。
+      return false;
     }
+  }
+
+  /// 仅明确失效返回 false。临时错误交给刷新入口处理，不清除登录态。
+  Future<bool> verifyAccount(Account ac) => _authenticate(ac, verifying: true);
+
+  Future<bool> _authenticate(Account ac, {required bool verifying, bool Function()? canCommit}) async {
+    final current = _current(ac);
+    if (!_hasCredential(ac.credential) ||
+        (verifying && ac.credential != current.credential) ||
+        canCommit?.call() == false) {
+      throw StateError('账号不可用或操作已取消');
+    }
+    final request = _requests[ac.siteId] = Object();
+    bool pending() =>
+        _requests[ac.siteId] == request && !SafeService.instance.accountsLocked && (canCommit?.call() ?? true);
+    final site = Sites.allSites[ac.siteId]!.liveSite;
+    final info = await site.getAccountInfo(credential: ac.credential);
+    if (!pending()) throw StateError('账号操作已取消');
+    if (!info.isValid && !verifying) return false;
+    if (info.isValid && !_hasCredential(info.credential)) throw StateError('账号响应不完整');
+    var next = info.isValid
+        ? current.copyWith(
+            userName: info.name ?? '',
+            avatar: info.avatar ?? '',
+            uid: info.uid ?? '',
+            credential: info.credential,
+            isActive: true)
+        : current.copyWith(isActive: false);
+    final changed = current.userName != next.userName ||
+        current.avatar != next.avatar ||
+        current.uid != next.uid ||
+        current.credential != next.credential ||
+        current.isActive != next.isActive;
+    if (changed) {
+      next = next.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch);
+      await SafeService.instance.encodeAccount(next, canCommit: pending);
+      if (!pending()) throw StateError('账号操作已取消');
+    }
+    if (info.isValid) {
+      site.setSiteAttrs(next.credential);
+    } else {
+      site.clearAccount();
+    }
+    if (changed) _replace(next);
     return info.isValid;
   }
 
   // ==================== 抖音 ====================
 
-  final _douyinSite = (Sites.allSites[Constant.kDouyin]!.liveSite as DouyinSite);
+  LiveSite get _douyinSite => Sites.allSites[Constant.kDouyin]!.liveSite;
 
   void _updateDouyinAttr() {
     var douyinHlsFirst = LocalStorageService.instance.getValue(LocalStorageService.kDouyinHlsFirst, false);
@@ -85,67 +229,20 @@ class PlatformService extends GetxService {
     _douyinSite.setSiteAttrs(jsonEncode(params));
   }
 
-  // ==================== 虎牙 ====================
-
-  static const String defaultHuyaSdkUa = "HYSDK(Windows,30000002)_APP(pc_exe&7090000&official)_SDK(trans&2.35.0.5996)";
-  final _huyaSite = (Sites.allSites[Constant.kHuya]!.liveSite as HuyaSite);
-  var huyaSdkUa = "".obs;
-
-  void _initHuya() {
-    huyaSdkUa.value = LocalStorageService.instance.getValue(LocalStorageService.kHuyaSdkUa, "");
-    _updateHuyaAttr();
-  }
-
-  void _updateHuyaAttr() {
-    var ua = huyaSdkUa.value.isNotEmpty ? huyaSdkUa.value : defaultHuyaSdkUa;
-    _huyaSite.setSiteAttrs(jsonEncode(
-      {
-        'ua': ua,
-      },
-    ));
-    Log.i("HuyaSite.HYSDK_UA 已设置: $ua");
-  }
-
-  Future<void> fetchHuyaSdkUa() async {
-    try {
-      SmartDialog.showLoading(msg: "正在拉取配置...");
-      var request = CommonRequest();
-      var config = await request.fetchHuyaConfig();
-      var ua = config['hysdk_ua'] as String? ?? "";
-      if (ua.isEmpty) {
-        SmartDialog.dismiss();
-        SmartDialog.showToast("配置中未找到 hysdk_ua");
-        return;
-      }
-      huyaSdkUa.value = ua;
-      await LocalStorageService.instance.setValue(LocalStorageService.kHuyaSdkUa, ua);
-      _updateHuyaAttr();
-      SmartDialog.dismiss();
-      SmartDialog.showToast("虎牙配置已更新");
-      Log.i("HuyaSite.HYSDK_UA 已更新: $ua");
-    } catch (e) {
-      SmartDialog.dismiss();
-      SmartDialog.showToast("拉取配置失败: $e");
-      Log.e("拉取虎牙配置失败: $e", StackTrace.current);
-    }
-  }
-
   // ==================== 生命周期 ====================
 
   @override
-  Future<void> onInit() async {
-    subscription = EventBus.instance.listen(Constant.kUpdateAccount, (account) {
-      Log.i('update Account');
-      accountLogin(account);
-    });
-    await _initAccount();
-    _updateDouyinAttr();
-    _initHuya();
+  Future<void> onInit() {
     super.onInit();
+    return ready;
   }
 
   @override
   void onClose() {
-    subscription?.cancel();
+    _restoreVersion++;
+    _requests.clear();
+    _subscription?.cancel();
+    _lockWorker?.dispose();
+    super.onClose();
   }
 }

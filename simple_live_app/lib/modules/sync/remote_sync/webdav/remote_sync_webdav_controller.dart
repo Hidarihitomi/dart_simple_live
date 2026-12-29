@@ -78,23 +78,13 @@ class RemoteSyncWebDAVController extends BaseController {
         password,
         webDAVDirectory: webDavBackupDirectory.value,
       );
-      // 从未同步过默认为最古早数据
-      lastRecoverTime.value = Utils.parseTime(
-        DateTime.fromMillisecondsSinceEpoch(
-          LocalStorageService.instance.getValue(
-            LocalStorageService.kWebDAVLastRecoverTime,
-            DateTime(2026, 1, 1).millisecondsSinceEpoch,
-          ),
-        ),
-      );
-      lastUploadTime.value = Utils.parseTime(
-        DateTime.fromMillisecondsSinceEpoch(
-          LocalStorageService.instance.getValue(
-            LocalStorageService.kWebDAVLastUploadTime,
-            DateTime.now().millisecondsSinceEpoch,
-          ),
-        ),
-      );
+      String lastOperation(String key) {
+        final value = LocalStorageService.instance.getValue(key, 0);
+        return value > 0 ? Utils.parseTime(DateTime.fromMillisecondsSinceEpoch(value)) : '--';
+      }
+
+      lastRecoverTime.value = lastOperation(LocalStorageService.kWebDAVLastRecoverTime);
+      lastUploadTime.value = lastOperation(LocalStorageService.kWebDAVLastUploadTime);
       checkIsLogin();
     }
   }
@@ -117,11 +107,16 @@ class RemoteSyncWebDAVController extends BaseController {
     davClient = DAVClient(webDAVUri, webDAVUser, webDAVPassword);
     await checkIsLogin();
     if (!notLogin.value) {
-      // 保存到本地
+      try {
+        await SafeService.instance.encodeWPassword(webDAVPassword);
+      } catch (_) {
+        notLogin.value = true;
+        SmartDialog.showToast(SafeService.instance.accountsLocked ? '账号已锁定，请先在数据安全设置中解锁' : '无法保存登录信息，请重试');
+        return;
+      }
       LocalStorageService.instance.setValue(LocalStorageService.kWebDAVUri, webDAVUri);
       LocalStorageService.instance.setValue(LocalStorageService.kWebDAVUser, webDAVUser);
       user.value = webDAVUser;
-      await SafeService.instance.encodeWPassword(webDAVPassword);
       Get.back();
       SmartDialog.showToast("登录成功！");
     } else {
@@ -148,6 +143,7 @@ class RemoteSyncWebDAVController extends BaseController {
     try {
       await _sync(mode: SyncMode.uploadAll);
       SmartDialog.dismiss();
+      SmartDialog.showToast('上传成功');
       DateTime uploadTime = DateTime.now();
       lastUploadTime.value = Utils.parseTime(uploadTime);
       LocalStorageService.instance
@@ -187,6 +183,7 @@ class RemoteSyncWebDAVController extends BaseController {
       lastRecoverTime.value = Utils.parseTime(syncTime);
       LocalStorageService.instance
           .setValue(LocalStorageService.kWebDAVLastRecoverTime, syncTime.millisecondsSinceEpoch);
+      lastUploadTime.value = lastRecoverTime.value;
       LocalStorageService.instance.setValue(LocalStorageService.kWebDAVLastUploadTime, syncTime.millisecondsSinceEpoch);
     } catch (e, s) {
       Log.e("双向同步数据：$e", s);

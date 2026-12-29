@@ -1,11 +1,10 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:simple_live_app/app/app_style.dart';
 
 class SettingsSwitch extends StatelessWidget {
   final bool value;
   final String title;
   final String? subtitle;
-  final Function(bool) onChanged;
+  final ValueChanged<bool> onChanged;
   const SettingsSwitch({
     required this.value,
     required this.title,
@@ -16,23 +15,23 @@ class SettingsSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return SwitchListTile(
-      title: Text(
-        title,
-        style: Theme.of(context).textTheme.bodyLarge,
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: AppStyle.radius8,
-      ),
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-      //visualDensity: VisualDensity.compact,
-      contentPadding: AppStyle.edgeInsetsL16.copyWith(right: 8),
-      subtitle: subtitle != null
-          ? Text(
-              subtitle!,
-              style: Theme.of(context).textTheme.bodySmall!.copyWith(color: Colors.grey),
-            )
-          : null,
+      title: Text(title, style: theme.textTheme.bodyLarge?.copyWith(fontSize: 16, fontWeight: FontWeight.w500)),
+      minTileHeight: 48,
+      minVerticalPadding: 10,
+      contentPadding: const EdgeInsets.only(left: 16, right: 12),
+      subtitle: subtitle == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(subtitle!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 13,
+                    height: 1.4,
+                  )),
+            ),
       value: value,
       onChanged: onChanged,
     );

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 class LivePlayQuality {
   /// 清晰度
   final String quality;
@@ -16,10 +14,5 @@ class LivePlayQuality {
   });
 
   @override
-  String toString() {
-    return json.encode({
-      "quality": quality,
-      "data": data.toString(),
-    });
-  }
+  String toString() => 'LivePlayQuality(quality: $quality)';
 }

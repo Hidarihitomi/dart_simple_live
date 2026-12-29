@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
-import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/settings/indexed_settings/indexed_settings_controller.dart';
@@ -15,16 +14,9 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
       appBar: AppBar(
         title: const Text("主页设置"),
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "主页排序 (长按拖动排序，重启后生效)",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("主页排序 (长按拖动排序，重启后生效)", first: true),
           SettingsCard(
             child: Obx(
               () => ReorderableListView(
@@ -37,41 +29,33 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
                     return ListTile(
                       key: ValueKey(e.title),
                       title: Text(e.title),
-                      visualDensity: VisualDensity.compact,
-                      leading: Icon(e.iconData),
-                      trailing: const Icon(Icons.drag_handle),
+                      leading: Icon(e.iconData, color: Theme.of(context).colorScheme.primary),
+                      trailing: GetPlatform.isDesktop ? null : const Icon(Icons.drag_handle_rounded),
                     );
                   },
                 ).toList(),
               ),
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "平台排序 (长按拖动排序，重启后生效)",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("平台排序 (长按拖动排序，重启后生效)"),
           SettingsCard(
             child: Obx(
               () => ReorderableListView(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 onReorderItem: controller.updateSiteSort,
-                children: controller.siteSort.where((key) => Sites.allSites[key]?.name != 'Twitch').map(
+                children: controller.visibleSites.map(
                   (key) {
                     var e = Sites.allSites[key]!;
                     return ListTile(
                       key: ValueKey(e.id),
-                      visualDensity: VisualDensity.compact,
                       title: Text(e.name),
                       leading: Image.asset(
                         e.logo,
                         width: 24,
                         height: 24,
                       ),
-                      trailing: const Icon(Icons.drag_handle),
+                      trailing: GetPlatform.isDesktop ? null : const Icon(Icons.drag_handle_rounded),
                     );
                   },
                 ).toList(),

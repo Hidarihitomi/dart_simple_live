@@ -24,129 +24,58 @@ class FollowUserItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var site = Sites.allSites[item.siteId]!;
-    return Ink(
-      decoration: BoxDecoration(
-        gradient: playing
-            ? LinearGradient(
-                begin: Alignment.bottomCenter,
-                end: Alignment.topCenter,
-                colors: [
-                  Colors.red.withValues(alpha: 0.06),
-                  Colors.transparent,
-                ],
-              )
-            : null,
+    final site = Sites.allSites[item.siteId]!;
+    final colors = Theme.of(context).colorScheme;
+    final secondary = colors.onSurfaceVariant;
+    return ListTile(
+      contentPadding: EdgeInsetsDirectional.only(start: 14, end: onRemove == null ? 14 : 4),
+      horizontalTitleGap: 12,
+      selected: playing,
+      selectedColor: colors.primary,
+      selectedTileColor: colors.primary.withValues(alpha: .09),
+      leading: NetImage(item.face, width: 44, height: 44, borderRadius: 22),
+      title: LayoutBuilder(builder: (context, constraints) {
+        final stacked = constraints.maxWidth < MediaQuery.textScalerOf(context).scale(12) * 10;
+        final name = Text(
+          item.remark?.isNotEmpty == true ? item.remark! : item.userName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        );
+        final status = Obx(() {
+          final state = LiveStatus.fromCode(item.liveStatus.value, playing: playing);
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.circle, size: 7, color: playing ? colors.primary : state.color),
+              AppStyle.hGap4,
+              Flexible(
+                  child:
+                      Text(state.label, style: TextStyle(fontSize: 12, color: playing ? colors.primary : secondary))),
+            ],
+          );
+        });
+        if (stacked) return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [name, status]);
+        return Row(children: [Expanded(child: name), AppStyle.hGap8, status]);
+      }),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text.rich(
+          TextSpan(children: [
+            WidgetSpan(alignment: PlaceholderAlignment.middle, child: Image.asset(site.logo, width: 15, height: 15)),
+            TextSpan(text: '  ${site.name}  ·  ${(item.watchDurationSec / 3600).toStringAsFixed(1)}h'),
+            if (item.tag.isNotEmpty) TextSpan(text: '  ·  ${item.tag}'),
+          ]),
+          style: TextStyle(fontSize: 12, color: secondary),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
-      child: ListTile(
-        contentPadding: AppStyle.edgeInsetsL16.copyWith(right: 4),
-        leading: NetImage(
-          item.face,
-          width: 48,
-          height: 48,
-          borderRadius: 24,
-        ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Text(
-                item.remark?.isNotEmpty == true ? item.remark! : item.userName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Obx(
-              () => Offstage(
-                offstage: item.liveStatus.value == 0,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AppStyle.hGap12,
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: LiveStatus.fromCode(item.liveStatus.value, playing: playing).color,
-                        borderRadius: AppStyle.radius12,
-                      ),
-                    ),
-                    AppStyle.hGap4,
-                    Text(
-                      LiveStatus.fromCode(item.liveStatus.value, playing: playing).label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.normal,
-                        color: item.liveStatus.value == 2 ? null : Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        subtitle: Wrap(
-          runSpacing: 1.0,
-          children: [
-            Image.asset(
-              site.logo,
-              width: 16,
-            ),
-            AppStyle.hGap4,
-            Text(
-              site.name,
-              style: const TextStyle(
-                fontSize: 12,
-                color: Colors.grey,
-              ),
-            ),
-            AppStyle.hGap4,
-            Text.rich(
-              TextSpan(
-                children: [
-                  WidgetSpan(
-                    alignment: PlaceholderAlignment.bottom,
-                    child: Icon(Remix.timer_2_line, size: 15, color: Colors.grey),
-                  ),
-                  const TextSpan(text: '_'),
-                  TextSpan(
-                    text: "${(item.watchDurationSec / 3600).toStringAsFixed(1)}h",
-                  ),
-                ],
-              ),
-              style: const TextStyle(fontSize: 12, color: Colors.grey),
-            ),
-            AppStyle.hGap4,
-            Text.rich(
-              TextSpan(
-                children: [
-                  WidgetSpan(
-                    alignment: PlaceholderAlignment.bottom,
-                    child: Icon(Remix.price_tag_3_line, size: 15, color: Colors.grey),
-                  ),
-                  const TextSpan(text: '_'),
-                  TextSpan(text: item.tag),
-                ],
-              ),
-              style: const TextStyle(fontSize: 12, color: Colors.grey),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-        trailing: onRemove == null
-            ? null
-            : IconButton(
-                onPressed: () {
-                  onRemove?.call();
-                },
-                icon: const Icon(Remix.dislike_line),
-              ),
-        onTap: onTap,
-        onLongPress: onLongPress,
-      ),
+      trailing: onRemove == null
+          ? null
+          : IconButton(tooltip: '取消关注', onPressed: onRemove, icon: const Icon(Remix.dislike_line, size: 20)),
+      onTap: onTap,
+      onLongPress: onLongPress,
     );
   }
 }

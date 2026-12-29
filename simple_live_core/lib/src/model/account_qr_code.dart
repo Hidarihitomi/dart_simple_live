@@ -64,11 +64,5 @@ class QRPollResult {
   }
 
   @override
-  String toString() {
-    return 'QRPollResult('
-        'status: $status, '
-        'credential: $credential, '
-        'message: $message'
-        ')';
-  }
+  String toString() => 'QRPollResult(status: $status)';
 }

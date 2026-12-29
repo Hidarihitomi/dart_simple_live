@@ -17,7 +17,6 @@ class SafeSettingPage extends GetView<SafeSettingsController> {
     return Scaffold(
       appBar: AppBar(
         title: const Text("数据安全设置"),
-        centerTitle: true,
         actions: [
           IconButton(
             icon: const Icon(Icons.help_outline),
@@ -42,8 +41,7 @@ class SafeSettingPage extends GetView<SafeSettingsController> {
           ),
         ],
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
           SettingsCard(
             child: Column(
@@ -82,6 +80,7 @@ class SafeSettingPage extends GetView<SafeSettingsController> {
                 AppStyle.divider,
                 SettingsAction(
                   title: '敏感数据重置',
+                  destructive: true,
                   onTap: () async {
                     await controller.reset();
                   },

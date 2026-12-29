@@ -6,6 +6,7 @@ import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/modules/sync/local_sync/local_sync_controller.dart';
 import 'package:simple_live_app/services/sync_service.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 
 class LocalSyncPage extends GetView<LocalSyncController> {
@@ -17,72 +18,63 @@ class LocalSyncPage extends GetView<LocalSyncController> {
       appBar: AppBar(
         title: const Text('局域网数据同步'),
         actions: [
-          TextButton.icon(
-            onPressed: controller.showInfo,
+          IconButton(
+            tooltip: '本机信息',
+            onPressed: () {
+              FocusScope.of(context).unfocus();
+              controller.showInfo();
+            },
             icon: const Icon(Icons.qr_code),
-            label: const Text("信息"),
           ),
         ],
       ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12,
+      body: SettingsListView(
         children: [
           SettingsCard(
             child: Padding(
-              padding: AppStyle.edgeInsetsA12,
+              padding: AppStyle.edgeInsetsA16,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   TextField(
                     controller: controller.addressController,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.go,
+                    enableSuggestions: false,
+                    autocorrect: false,
                     onSubmitted: (e) {
                       controller.connect();
                     },
                     decoration: InputDecoration(
                       labelText: '客户端地址',
                       hintText: '请输入地址或扫码自动填写',
-                      contentPadding: AppStyle.edgeInsetsH12,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: Visibility(
-                        visible: Platform.isAndroid || Platform.isIOS,
-                        child: TextButton.icon(
-                          onPressed: controller.toScanQr,
-                          icon: const Icon(Remix.qr_scan_line),
-                          label: const Text("扫一扫"),
-                        ),
-                      ),
+                      suffixIcon: Platform.isAndroid || Platform.isIOS
+                          ? IconButton(
+                              tooltip: '扫一扫',
+                              onPressed: controller.toScanQr,
+                              icon: const Icon(Remix.qr_scan_line),
+                            )
+                          : null,
                     ),
                   ),
                   AppStyle.vGap12,
-                  ElevatedButton(
-                    onPressed: () {
-                      controller.connect();
-                    },
-                    child: const Text("连接"),
+                  FilledButton(
+                    onPressed: () => controller.connect(),
+                    child: const Text('连接'),
                   ),
                 ],
               ),
             ),
           ),
-          AppStyle.vGap12,
-          ListTile(
-            title: Obx(
-              () => Text(
-                "已发现设备(${SyncService.instance.scanClients.length})",
-                style: Get.textTheme.titleSmall,
-              ),
-            ),
-            visualDensity: VisualDensity.compact,
-            contentPadding: AppStyle.edgeInsetsH12,
-            trailing: IconButton(
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                SyncService.instance.refreshClients();
-              },
-              icon: const Icon(Icons.refresh),
-            ),
-          ),
+          Obx(() => SettingsHeading(
+                '已发现设备 (${SyncService.instance.scanClients.length})',
+                trailing: IconButton(
+                  tooltip: '刷新设备',
+                  onPressed: () => SyncService.instance.refreshClients(),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              )),
           SettingsCard(
             child: Obx(
               () => ListView.separated(
@@ -92,26 +84,25 @@ class LocalSyncPage extends GetView<LocalSyncController> {
                 separatorBuilder: (BuildContext context, int index) => AppStyle.divider,
                 itemCount: SyncService.instance.scanClients.length,
                 itemBuilder: (BuildContext context, int index) {
-                  var client = SyncService.instance.scanClients[index];
-                  return ListTile(
-                    title: Text(client.name),
-                    subtitle: Text(client.address),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      controller.connectClient(client);
-                    },
+                  final client = SyncService.instance.scanClients[index];
+                  return SettingsAction(
+                    title: client.name,
+                    subtitle: client.address,
+                    leading: const Icon(Remix.device_line),
+                    onTap: () => controller.connectClient(client),
                   );
                 },
               ),
             ),
           ),
-          AppStyle.vGap12,
-          const Text(
-            "如果无法扫描到设备，请手动输入地址",
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.grey,
-              fontSize: 14,
+          Padding(
+            padding: AppStyle.edgeInsetsH16.copyWith(top: 8),
+            child: Text(
+              '如果无法扫描到设备，请手动输入地址',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ),
         ],

@@ -14,8 +14,8 @@ import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_page.dart';
 import 'package:simple_live_app/modules/mine/account/account_controller.dart';
 import 'package:simple_live_app/modules/mine/account/account_page.dart';
-import 'package:simple_live_app/modules/mine/account/bilibili/web_login_controller.dart';
-import 'package:simple_live_app/modules/mine/account/bilibili/web_login_page.dart';
+import 'package:simple_live_app/modules/mine/account/web_login/web_login_controller.dart';
+import 'package:simple_live_app/modules/mine/account/web_login/web_login_page.dart';
 import 'package:simple_live_app/modules/mine/account/qr_login/qr_login_controller.dart';
 import 'package:simple_live_app/modules/mine/account/qr_login/qr_login_page.dart';
 import 'package:simple_live_app/modules/mine/history/history_controller.dart';
@@ -159,12 +159,12 @@ class AppPages {
         BindingsBuilder.put(() => AccountController()),
       ],
     ),
-    //哔哩哔哩Web登录
+    //平台官方网页登录
     GetPage(
-      name: RoutePath.kBiliBiliWebLogin,
-      page: () => const BiliBiliWebLoginPage(),
+      name: RoutePath.kAccountWebLogin,
+      page: () => const AccountWebLoginPage(),
       bindings: [
-        BindingsBuilder.put(() => BiliBiliWebLoginController()),
+        BindingsBuilder.put(() => AccountWebLoginController()),
       ],
     ),
     //二维码登录

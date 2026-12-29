@@ -5,6 +5,7 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/room/remote_sync_room_controller.dart';
 import 'package:simple_live_app/services/signalr_service.dart';
+import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 
 class RemoteSyncRoomPage extends GetView<RemoteSyncRoomController> {
@@ -13,199 +14,91 @@ class RemoteSyncRoomPage extends GetView<RemoteSyncRoomController> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("数据同步"),
-        actions: [
-          Padding(
-            padding: AppStyle.edgeInsetsH12,
-            child: StreamBuilder<SignalRConnectionState>(
-              stream: controller.signalR.stateStream,
-              builder: (context, snapshot) {
-                if (snapshot.hasData) {
-                  switch (snapshot.data) {
-                    case SignalRConnectionState.connected:
-                      return Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Colors.green,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          AppStyle.hGap8,
-                          const Text(
-                            '已连接',
-                            style: TextStyle(
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      );
-                    case SignalRConnectionState.disconnected:
-                      return Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Colors.red,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          AppStyle.hGap8,
-                          const Text(
-                            '断开连接',
-                            style: TextStyle(
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      );
-                    default:
-                      return const Row(
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
-                          ),
-                          Text(
-                            '连接中',
-                            style: TextStyle(
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      );
-                  }
-                }
-                return const SizedBox();
-              },
-            ),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
+      appBar: AppBar(title: const Text("数据同步")),
+      body: SettingsListView(
         children: [
-          Visibility(
-            visible: controller.roomId.isEmpty,
-            child: SettingsCard(
-              child: ListTile(
-                visualDensity: VisualDensity.compact,
-                leading: const Icon(Remix.timer_line),
-                title: Obx(
-                  () => Text(
-                    "${controller.countDown.value}秒后房间将会自动关闭",
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12,
-            child: Text(
-              "房间号",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
-          SettingsCard(
-            child: Obx(
-              () => ListTile(
-                contentPadding: AppStyle.edgeInsetsL12,
-                title: SelectableText(
-                  controller.currentRoomId.value,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                trailing: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: const Icon(
-                        Icons.copy,
-                        size: 20,
-                      ),
-                      onPressed: () {
-                        Utils.copyToClipboard(controller.currentRoomId.value);
-                      },
-                    ),
-                    IconButton(
-                      icon: const Icon(
-                        Icons.qr_code,
-                        size: 20,
-                      ),
-                      onPressed: () {
-                        controller.showQRInfo();
-                      },
-                    ),
-                    AppStyle.hGap4,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 12),
-            child: Text(
-              "同步数据至其他设备",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          SettingsHeading('房间号',
+              first: true,
+              trailing: StreamBuilder<SignalRConnectionState>(
+                stream: controller.signalR.stateStream,
+                initialData: controller.signalR.state,
+                builder: (context, snapshot) {
+                  final colors = Theme.of(context).colorScheme;
+                  final (label, color) = switch (snapshot.data) {
+                    SignalRConnectionState.connected => ('已连接', colors.primary),
+                    SignalRConnectionState.disconnected => ('连接已断开', colors.error),
+                    _ => ('连接中', colors.onSurfaceVariant),
+                  };
+                  return Text(label, style: Theme.of(context).textTheme.labelLarge?.copyWith(color: color));
+                },
+              )),
+          SettingsCard(child: Obx(() {
+            final id = controller.currentRoomId.value;
+            final ready = id.isNotEmpty && id != '--';
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                  child: LayoutBuilder(builder: (context, constraints) {
+                    final number = SelectableText(id, style: Theme.of(context).textTheme.titleLarge);
+                    final actions = Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                          tooltip: '复制房间号',
+                          icon: const Icon(Icons.copy, size: 20),
+                          onPressed: ready ? () => Utils.copyToClipboard(id) : null),
+                      IconButton(
+                          tooltip: '显示房间二维码',
+                          icon: const Icon(Icons.qr_code, size: 20),
+                          onPressed: ready ? controller.showQRInfo : null),
+                    ]);
+                    if (constraints.maxWidth < 104 + MediaQuery.textScalerOf(context).scale(22) * 4) {
+                      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [number, actions]);
+                    }
+                    return Row(children: [Expanded(child: number), actions]);
+                  })),
+              if (controller.roomId.isEmpty && ready) ...[
+                AppStyle.divider,
+                SettingsAction(leading: const Icon(Remix.timer_line), title: '房间将在 ${controller.countDown.value} 秒后关闭'),
+              ],
+            ]);
+          })),
+          const SettingsHeading("同步数据至其他设备"),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ListTile(
+                SettingsAction(
                   leading: const Icon(Remix.heart_line),
-                  title: const Text("发送关注列表"),
-                  trailing: const Icon(Icons.chevron_right),
+                  title: "发送关注列表",
                   onTap: () {
                     controller.syncFollow();
                   },
                 ),
                 AppStyle.divider,
-                ListTile(
+                SettingsAction(
                   leading: const Icon(Icons.history),
-                  title: const Text("发送观看记录"),
-                  trailing: const Icon(Icons.chevron_right),
+                  title: "发送观看记录",
                   onTap: () {
                     controller.syncHistory();
                   },
                 ),
                 AppStyle.divider,
-                ListTile(
+                SettingsAction(
                   leading: const Icon(Remix.shield_keyhole_line),
-                  title: const Text("发送弹幕屏蔽词"),
-                  trailing: const Icon(Icons.chevron_right),
+                  title: "发送弹幕屏蔽词",
                   onTap: () {
                     controller.syncBlockedWord();
                   },
                 ),
                 AppStyle.divider,
-                ListTile(
-                  leading: const Icon(Remix.account_circle_line),
-                  title: const Text("发送哔哩哔哩账号"),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    controller.syncBiliAccount();
-                  },
+                const SettingsAction(
+                  leading: Icon(Remix.account_circle_line),
+                  title: "哔哩哔哩账号",
+                  subtitle: "暂不支持同步，请在目标设备上登录",
                 ),
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 12),
-            child: Text(
-              "已连接设备",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          const SettingsHeading("已连接设备"),
           SettingsCard(
             child: Obx(
               () => ListView.separated(
@@ -215,50 +108,16 @@ class RemoteSyncRoomPage extends GetView<RemoteSyncRoomController> {
                 separatorBuilder: (context, index) => AppStyle.divider,
                 physics: const NeverScrollableScrollPhysics(),
                 itemBuilder: (BuildContext context, int index) {
-                  var user = controller.roomUsers[index];
-                  return ListTile(
-                    visualDensity: VisualDensity.compact,
-                    leading: SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Center(
-                        child: buildIcon(user.platform),
-                      ),
-                    ),
-                    title: Text.rich(
-                      TextSpan(
-                        text: user.shortId,
-                        style: const TextStyle(fontSize: 16),
-                        children: user.isCreator!
-                            ? [
-                                WidgetSpan(
-                                  child: Container(
-                                    margin: AppStyle.edgeInsetsL4,
-                                    padding: AppStyle.edgeInsetsH4,
-                                    decoration: BoxDecoration(
-                                      border: Border.all(color: Colors.blue),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: const Text(
-                                      "创建者",
-                                      style: TextStyle(
-                                        color: Colors.blue,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ]
-                            : null,
-                      ),
-                    ),
-                    subtitle: Text("${user.app} - v${user.version}"),
-                    trailing: Visibility(
-                      visible: controller.signalR.hubConnection?.connectionId == user.connectionId,
-                      child: const Text(
-                        "本机",
-                      ),
-                    ),
+                  final user = controller.roomUsers[index];
+                  final labels = [
+                    if (user.isCreator == true) '创建者',
+                    if (controller.signalR.hubConnection?.connectionId == user.connectionId) '本机',
+                    '${user.app} v${user.version}',
+                  ];
+                  return SettingsAction(
+                    leading: buildIcon(user.platform),
+                    title: user.shortId,
+                    subtitle: labels.join(' · '),
                   );
                 },
               ),

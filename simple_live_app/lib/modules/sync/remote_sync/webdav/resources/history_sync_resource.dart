@@ -5,7 +5,7 @@ import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/interface/sync_resource.dart';
 import 'package:simple_live_app/services/db_service.dart';
 
-class HistorySyncResource implements SyncResource<List<History>> {
+class HistorySyncResource implements WatchSyncResource<List<History>> {
   @override
   String get fileName => "SimpleLive_histories.json";
 
@@ -19,7 +19,7 @@ class HistorySyncResource implements SyncResource<List<History>> {
     final file = archive.findFile(fileName);
     if (file == null) return null;
     final jsonData = jsonDecode(utf8.decode(file.content));
-    return (jsonData['data'] as List).map((e) => History.fromJson(e)).toList();
+    return (jsonData['data'] as List).map((e) => History.fromJson(e)..syncDuration = 0).toList();
   }
 
   @override
@@ -33,11 +33,47 @@ class HistorySyncResource implements SyncResource<List<History>> {
   @override
   void saveRemote(Archive archive, List<History> data) {
     final bytes = utf8.encode(jsonEncode({
-      'data': data.map((e) => e.toJson()).toList(),
+      'data': data.map((e) => e.toJson()..['syncDuration'] = 0).toList(),
     }));
     archive.addFile(
       ArchiveFile(fileName, bytes.length, bytes),
     );
+  }
+
+  @override
+  Future<void> Function() prepareCommit(List<History> local, List<History> outgoing, {required bool bidirectional}) {
+    final submitted = {for (final item in local) item.id: (item, item.syncDuration)};
+    return () async {
+      final changed = <String, History>{};
+      for (var i = 0; i < outgoing.length; i++) {
+        final item = outgoing[i];
+        final entry = submitted[item.id];
+        if (entry == null) continue;
+        final (current, pending) = entry;
+        current.syncDuration -= pending;
+        if (!identical(item, current)) {
+          current.watchDuration = (item.duration + Duration(seconds: current.syncDuration)).toHMSString();
+          if (item.updateTime.isAfter(current.updateTime)) {
+            current.updateTime = item.updateTime;
+            current.roomId = item.roomId;
+            current.siteId = item.siteId;
+            current.userName = item.userName;
+            current.face = item.face;
+          }
+          outgoing[i] = current;
+        }
+        if (pending != 0) changed[item.id] = current;
+      }
+      final box = DBService.instance.historyBox;
+      if (bidirectional) {
+        // Merging never removes local history. A room opened during upload may be absent from outgoing.
+        for (final item in outgoing) {
+          changed[item.id] = item;
+        }
+      }
+      changed.removeWhere((id, _) => !identical(box.get(id), submitted[id]?.$1));
+      if (changed.isNotEmpty) await box.putAll(changed);
+    };
   }
 
   @override
@@ -53,7 +89,6 @@ class HistorySyncResource implements SyncResource<List<History>> {
         continue;
       }
 
-      //todo: 同步问题有bug
       final remoteSeconds = remoteItem.watchDuration?.toDuration().inSeconds ?? 0;
       final localSyncSeconds = localItem.syncDuration;
 

@@ -14,7 +14,9 @@ class FollowBlockService extends GetxService {
     required String siteId,
     required String roomId,
   }) {
-    return DBService.instance.getFollowUserBlockOrDefault(_getBlockId(siteId, roomId));
+    final stored = DBService.instance.getFollowUserBlockOrDefault(_getBlockId(siteId, roomId));
+    // 直播间会先更新界面，再请求保存。与 Hive 共用列表会让去重检查误以为已经写入。
+    return stored.copyWith(blockWords: [...stored.blockWords], blockAccounts: [...stored.blockAccounts]);
   }
 
   /// 添加屏蔽账户
@@ -24,7 +26,9 @@ class FollowBlockService extends GetxService {
     required FollowUserBlockAccount account,
   }) async {
     final block = getBlock(siteId: siteId, roomId: roomId);
-    if (block.blockAccounts.any((a) => a.uid == account.uid)) {
+    // 手动输入的用户名未必在聊天记录中，此时 UID 为空或占位值 0。
+    final hasUid = account.uid.isNotEmpty && account.uid != '0';
+    if (block.blockAccounts.any((a) => hasUid ? a.uid == account.uid : a.name == account.name)) {
       return;
     }
     block.blockAccounts.add(account);
