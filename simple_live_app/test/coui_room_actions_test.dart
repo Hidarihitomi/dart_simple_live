@@ -86,6 +86,30 @@ const _sample = PlayerState(
     audioParams: AudioParams(format: 's16', sampleRate: 48000, channels: 'stereo'));
 
 void main() {
+  testWidgets('重设置定时关闭后，旧弹窗的延迟操作不会改写新倒计时', (tester) async {
+    await tester.pumpWidget(_app(const Scaffold()));
+    final room = _Room();
+    addTearDown(() => room.autoExitTimer?.cancel());
+    room.autoExitEnable.value = true;
+    room.autoExitMinutes.value = 1;
+    room.setAutoExit();
+    room.countdown.value = 1;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    room.autoExitMinutes.value = 5;
+    room.setAutoExit();
+    final replacement = room.autoExitTimer;
+    await tester.tap(find.text('延迟'));
+    await tester.pumpAndSettle();
+    expect(room.delayAutoExit.value, isFalse);
+    expect(room.autoExitTimer, same(replacement));
+    expect(replacement!.isActive, isTrue);
+    room.autoExitEnable.value = false;
+    room.setAutoExit();
+    await tester.pump(const Duration(seconds: 11));
+    expect(replacement.isActive, isFalse);
+  });
+
   late AppSettingsController settings;
   late _Storage storage;
   setUp(() {

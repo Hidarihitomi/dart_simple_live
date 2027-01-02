@@ -174,6 +174,86 @@ void main() {
     }
   });
 
+  test('抖音房间网页预检暂时失败不阻断正常 GET，保留原房号', () async {
+    for (final code in [408, 500, 502, 503, 504]) {
+      final offline = _guestPage(_page(), head: code);
+      final site = DouyinSite(loginAdapter: offline);
+      final room = await site.getRoomDetail(roomId: '126833924894');
+      expect(room.roomId, '126833924894');
+      expect(room.status, isTrue);
+      expect(offline.requests.last.uri.path, '/126833924894');
+      expect(offline.requests, hasLength(4));
+    }
+  });
+
+  test('抖音房间网页 GET 短暂失败只重试一次，不重复请求接口和预检', () async {
+    final offline = _guestPage('');
+    offline.replies.removeLast();
+    offline.replies.addAll([ResponseBody.fromString('', 502), ResponseBody.fromString(_page(), 200)]);
+    final room = await DouyinSite(loginAdapter: offline).getRoomDetail(roomId: '126833924894');
+    expect(room.status, isTrue);
+    expect(offline.requests.map((r) => r.method), ['HEAD', 'GET', 'HEAD', 'GET', 'GET']);
+    expect(offline.requests.last.uri, offline.requests[3].uri);
+    expect(offline.requests.last.followRedirects, isFalse);
+  });
+
+  test('抖音房间网页持续故障仅重试一次，按阶段提示且不泄漏响应', () async {
+    final offline = _guestPage('')..replies.removeLast();
+    offline.replies.addAll(List.generate(2, (_) => ResponseBody.fromString('private-value', 503)));
+    await expectLater(
+        DouyinSite(loginAdapter: offline).getRoomDetail(roomId: '42'),
+        throwsA(isA<CoreError>()
+            .having((e) => e.message, '原因', allOf(contains('网页'), contains('503'), isNot(contains('private-value'))))));
+    expect(offline.requests, hasLength(5));
+  });
+
+  test('抖音网页重定向、授权、限流和明确要求等待时不重试，也不展示请求或响应', () async {
+    for (final code in [302, 401, 403, 404, 429, 503]) {
+      final offline = _guestPage('')..replies.removeLast();
+      offline.replies.add(ResponseBody.fromString('private-value', code, headers: {
+        if (code == 503) 'retry-after': ['60'],
+        if (code == 302) 'location': ['https://invalid.example/private-value'],
+      }));
+      await expectLater(
+          DouyinSite(loginAdapter: offline).getRoomDetail(roomId: '42'),
+          throwsA(isA<CoreError>()
+              .having((e) => e.message, '原因', allOf(contains('$code'), isNot(contains('private-value'))))));
+      expect(offline.requests, hasLength(4));
+    }
+  });
+
+  test('抖音网页预检超时不阻塞正文，证书失败则停止', () async {
+    for (final type in [DioExceptionType.receiveTimeout, DioExceptionType.badCertificate]) {
+      final offline = _guestPage(_page());
+      final head = Completer<ResponseBody>();
+      offline.replies[2] = head.future;
+      final request = DouyinSite(loginAdapter: offline).getRoomDetail(roomId: '42');
+      await offline.waiting.future;
+      head.completeError(DioException(requestOptions: offline.requests.last, type: type));
+      if (type == DioExceptionType.receiveTimeout) {
+        expect((await request).status, isTrue);
+        expect(offline.requests, hasLength(4));
+      } else {
+        await expectLater(request, throwsA(isA<CoreError>().having((e) => e.message, '原因', contains('安全连接'))));
+        expect(offline.requests, hasLength(3));
+      }
+    }
+  });
+
+  test('网页重试等待期间切换账号，不再发旧请求', () async {
+    final offline = _guestPage('');
+    final page = Completer<ResponseBody>();
+    offline.replies[3] = page.future;
+    final site = DouyinSite(loginAdapter: offline);
+    final request = site.getRoomDetail(roomId: '42');
+    await offline.waiting.future;
+    page.complete(ResponseBody.fromString('', 502));
+    await Future<void>.delayed(Duration.zero);
+    site.clearAccount();
+    await expectLater(request, throwsA(isA<CoreError>().having((e) => e.message, '原因', contains('账号已切换'))));
+    expect(offline.requests, hasLength(4));
+  });
+
   test('抖音网页预检要求登录、拒绝、跳转或限流时停止请求', () async {
     for (final code in [302, 401, 403, 429]) {
       final offline = _guestPage('', head: code);

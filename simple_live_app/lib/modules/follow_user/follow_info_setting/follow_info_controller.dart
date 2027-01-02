@@ -107,10 +107,25 @@ class FollowInfoController extends BasePageController<FollowUser> {
     followUser.refresh();
   }
 
+  bool _pasting = false;
+
   Future<void> pasteFromClipboard() async {
-    final content = await Utils.getClipboard();
-    if (content != null && !isClosed) {
-      migrationUrlController.text = content;
+    if (isClosed || _pasting || _migrationPending || pageLoadding.value) return;
+    _pasting = true;
+    final before = migrationUrlController.text;
+    try {
+      final content = await Utils.getClipboard();
+      if (content == null ||
+          isClosed ||
+          _migrationPending ||
+          pageLoadding.value ||
+          migrationUrlController.text != before) {
+        return;
+      }
+      migrationUrlController.value =
+          TextEditingValue(text: content, selection: TextSelection.collapsed(offset: content.length));
+    } finally {
+      _pasting = false;
     }
   }
 
@@ -170,15 +185,15 @@ class FollowInfoController extends BasePageController<FollowUser> {
   Future<void> refreshData() async {
     final current = followUser.value;
     final site = Sites.allSites[current?.siteId];
-    if (_migrationPending || pageLoadding.value || current == null || site == null) return;
+    if (isClosed || _migrationPending || pageLoadding.value || current == null || site == null) return;
     pageLoadding.value = true;
     try {
       await _migrateTo(site, current.roomId);
-      SmartDialog.showToast('已刷新用户信息');
+      if (!isClosed) SmartDialog.showToast('已刷新用户信息');
     } catch (error) {
-      handleError(error);
+      if (!isClosed) handleError(error);
     } finally {
-      pageLoadding.value = false;
+      if (!isClosed) pageLoadding.value = false;
     }
   }
 
@@ -193,6 +208,8 @@ class FollowInfoController extends BasePageController<FollowUser> {
     if (current == null) return;
     // 获取目标直播间详细信息 用于更新主播名和头像
     LiveRoomDetail detail = await targetSite.liveSite.getRoomDetail(roomId: targetRoomId);
+    // Leaving the page while fetching must not begin a destructive migration.
+    if (isClosed || !identical(followUser.value, current)) return;
     // 复制并更新关键信息
     final FollowUser newFollow = FollowUser(
         id: '${targetSite.id}_$targetRoomId',
@@ -233,6 +250,7 @@ class FollowInfoController extends BasePageController<FollowUser> {
 
     // 刷新本地数据并更新UI
     await FollowService.instance.loadData(updateStatus: false);
+    if (isClosed) return;
     followUser.value = newFollow;
     _initMigrationSites();
   }

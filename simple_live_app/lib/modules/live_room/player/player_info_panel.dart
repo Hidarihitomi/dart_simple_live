@@ -69,21 +69,33 @@ class PlayerInfoPanel extends StatelessWidget {
             onTap: resolution == null ? null : () => onCopy('Resolution\n${width}x$height'),
             child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Row(children: [
-                  Icon(Icons.live_tv_rounded, color: colors.primary, size: 30),
-                  const SizedBox(width: 14),
-                  Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                child: LayoutBuilder(builder: (context, constraints) {
+                  final icon = Icon(Icons.live_tv_rounded, color: colors.primary, size: 30);
+                  final copy = resolution == null
+                      ? null
+                      : Icon(Icons.copy_rounded, size: 18, semanticLabel: '复制分辨率', color: colors.primary);
+                  final description = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text('画面分辨率', style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
-                    FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(resolution ?? '暂未获取',
-                            style: theme.textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w600, color: colors.primary))),
-                  ])),
-                  if (resolution != null)
-                    Icon(Icons.copy_rounded, size: 18, semanticLabel: '复制分辨率', color: colors.primary),
-                ])),
+                    Text(resolution ?? '暂未获取',
+                        style:
+                            theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600, color: colors.primary)),
+                  ]);
+                  // Keep real accessibility sizing. Scaling down the entire
+                  // resolution can make it smaller as the system font grows.
+                  if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(24) * 10 + 76) {
+                    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Row(children: [icon, const Spacer(), if (copy != null) copy]),
+                      const SizedBox(height: 8),
+                      description,
+                    ]);
+                  }
+                  return Row(children: [
+                    icon,
+                    const SizedBox(width: 14),
+                    Expanded(child: description),
+                    if (copy != null) copy,
+                  ]);
+                })),
           )),
       SettingsSwitch(value: osd, title: '显示播放统计', subtitle: '在画面上叠加实时参数（OSD）', onChanged: (_) => toggleOsd()),
       const SettingsHeading('视频', first: true),

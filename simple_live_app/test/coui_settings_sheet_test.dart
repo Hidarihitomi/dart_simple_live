@@ -44,6 +44,34 @@ void main() {
     expect(changes, isEmpty);
   });
 
+  testWidgets('键盘与超矮窗口下，面板约束不超过可用高度且无布局异常', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(520, 240);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: CouiTheme.build(brightness: Brightness.dark),
+      home: const Scaffold(body: SizedBox.shrink()),
+    ));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(Scaffold));
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const CouiBottomSheet(
+        title: '短窗口',
+        heightFactor: 1,
+        child: SizedBox(height: 700),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(CouiBottomSheet)).height, lessThanOrEqualTo(240));
+    expect(tester.takeException(), isNull);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('长多选列表滚动后旋转至超矮屏，保留选择且可确认', (tester) async {
     final changes = <List<int>>[];
     await _show(

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
@@ -13,6 +14,9 @@ import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
 import 'package:simple_live_app/widgets/coui/coui_theme.dart';
 
 class _Settings extends AppSettingsController {
+  @override
+  void setFollowSortMethod(SortMethod e) => followSortMethod.value = e;
+
   @override
   // ignore: must_call_super
   Future<void> onInit() async {}
@@ -64,6 +68,30 @@ Future<void> _show(WidgetTester tester, Size size, {Widget home = const Scaffold
 void main() {
   tearDown(() => Get.reset());
 
+  testWidgets('自定义标签切换排序后，全部和直播中也按新顺序显示', (tester) async {
+    await _show(tester, const Size(420, 800));
+    final controller = FollowUserController();
+    final older = _user('huya', '1')
+      ..addTime = DateTime(2025)
+      ..watchDurationSec = 100
+      ..liveStatus.value = 2;
+    final newer = _user('huya', '2')..liveStatus.value = 2;
+    FollowService.instance.followList.assignAll([older, newer]);
+    FollowService.instance.liveListSort();
+    controller.setFilterMode(FollowUserTag(id: 'a1', tag: '音乐', userId: [older.id, newer.id]));
+    expect(controller.list.first, same(older));
+    final dialog = controller.showSortDialog();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最近添加'));
+    await tester.pumpAndSettle();
+    await dialog;
+    expect(controller.list.first, same(newer));
+    for (final tag in controller.tagList.take(2)) {
+      controller.setFilterMode(tag);
+      expect(controller.list.map((user) => user.roomId), ['2', '1'], reason: tag.tag);
+    }
+  });
+
   testWidgets('矮横屏从关注长按菜单进入标签选择，保留预选并允许取消', (tester) async {
     await _show(tester, const Size(480, 160));
     final controller = FollowUserController();
@@ -80,6 +108,12 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.widget<RadioGroup<FollowUserTag>>(find.byType(RadioGroup<FollowUserTag>)).groupValue, same(music));
     expect(find.text('音乐').hitTestable(), findsOneWidget);
+    for (final label in ['取消', '确定']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+      final rect = tester.getRect(find.text(label));
+      expect(rect.top, greaterThanOrEqualTo(0));
+      expect(rect.bottom, lessThanOrEqualTo(160));
+    }
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(find.byType(CouiBottomSheet), findsNothing);

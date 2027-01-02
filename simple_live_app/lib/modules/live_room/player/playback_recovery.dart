@@ -87,11 +87,17 @@ class PlaybackRecovery {
     return true;
   }
 
-  ({int line, Duration delay})? retry(int line, int count) {
+  // 排队不扣次数：等待期间可能收到更明确的 410，改为刷新地址。
+  Duration? retryDelay(int line, int count) {
     if (blocked || line < 0 || line >= count || _attempts >= 4) return null;
+    if (_sameLine >= 2 && count == 1) return null;
+    return Duration(milliseconds: 450 << (_attempts - 1));
+  }
+
+  ({int line, Duration delay})? retry(int line, int count) {
+    final delay = retryDelay(line, count);
+    if (delay == null) return null;
     final switchLine = _sameLine >= 2;
-    if (switchLine && count == 1) return null;
-    final delay = Duration(milliseconds: 450 << (_attempts - 1));
     _startAttempt();
     _sameLine++;
     return (line: switchLine ? (line + 1) % count : line, delay: delay);

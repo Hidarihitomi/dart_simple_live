@@ -10,8 +10,10 @@ class CouiToast extends StatelessWidget {
     final colors = theme.colorScheme;
     final compact = MediaQuery.sizeOf(context).height < 480;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    // SmartDialog's ToastHelper already applies the keyboard inset outside
+    // this builder. Only add the visual gap here, not the inset a second time.
     final offset = keyboard > 0
-        ? keyboard + 12
+        ? 12.0
         : compact
             ? 24.0
             : 80.0;

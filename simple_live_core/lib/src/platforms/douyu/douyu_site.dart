@@ -75,14 +75,7 @@ class DouyuSite implements LiveSite {
       if (item["type"] != 1) {
         continue;
       }
-      var roomItem = LiveRoomItem(
-        cover: item['rs16'].toString(),
-        online: item['ol'],
-        roomId: item['rid'].toString(),
-        title: item['rn'].toString(),
-        userName: item['nn'].toString(),
-      );
-      items.add(roomItem);
+      items.add(_feedRoom(item));
     }
     var hasMore = page < result['data']['pgcnt'];
     return LiveCategoryResult(hasMore: hasMore, items: items);
@@ -184,14 +177,7 @@ class DouyuSite implements LiveSite {
       if (item["type"] != 1) {
         continue;
       }
-      var roomItem = LiveRoomItem(
-        cover: item['rs16'].toString(),
-        online: item['ol'],
-        roomId: item['rid'].toString(),
-        title: item['rn'].toString(),
-        userName: item['nn'].toString(),
-      );
-      items.add(roomItem);
+      items.add(_feedRoom(item));
     }
     // The allpage feed can report pgcnt=0 even while later pages have rooms.
     final pages = int.tryParse(result['data']['pgcnt'].toString());
@@ -338,16 +324,21 @@ class DouyuSite implements LiveSite {
     return _live(roomInfo);
   }
 
+  LiveRoomItem _feedRoom(Map item) => LiveRoomItem(
+        cover: item['rs16']?.toString() ?? '',
+        online: parseHotNum(item['ol'].toString()),
+        roomId: item['rid'].toString(),
+        title: item['rn']?.toString() ?? '',
+        userName: item['nn']?.toString() ?? '',
+      );
+
   int parseHotNum(String hn) {
-    try {
-      var num = double.parse(hn.replaceAll("万", ""));
-      if (hn.contains("万")) {
-        num *= 10000;
-      }
-      return num.round();
-    } catch (_) {
-      return -999;
-    }
+    final text = hn.trim();
+    final wan = text.endsWith('万');
+    final value = double.tryParse(wan ? text.substring(0, text.length - 1) : text);
+    if (value == null) return 0;
+    final count = wan ? value * 10000 : value;
+    return count.isFinite && count > 0 ? count.round() : 0;
   }
 
   @override

@@ -1,0 +1,123 @@
+name: Android ARM64 release update
+run-name: Android ARM64 / ${{ inputs.release_tag }} / ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag whose Android APK should be replaced
+        required: true
+        default: '1.8.15'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arm64-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CARGO_BUILD_JOBS: '2'
+      EXPECTED_SIGNER_SHA256: ec5fb070b401878407014123619b086bf54b01cdb05c6548c555b4a80078ab08
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test recoverable release replacement
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s .github/scripts -p 'test_android_release.py' -v
+
+      - name: Check existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 .github/scripts/android_release.py preflight
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            simple_live_app/android/*.gradle.kts
+            simple_live_app/android/gradle/wrapper/gradle-wrapper.properties
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.8'
+          cache: true
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang build-essential cmake ninja-build pkg-config
+          flutter config --jdk-dir="$JAVA_HOME"
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable aarch64-linux-android
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          set -o pipefail
+          sdkmanager 'platform-tools' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('simple_live_app/android/gradle.properties')
+          lines = [line for line in p.read_text().splitlines() if not line.startswith(('org.gradle.jvmargs=', 'org.gradle.workers.max='))]
+          lines += ['org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m', 'org.gradle.workers.max=2']
+          p.write_text('\n'.join(lines) + '\n')
+          PY
+
+      - name: Restore locked packages and validate Firebase inputs
+        working-directory: simple_live_app
+        run: |
+          test -s lib/firebase_options.dart
+          test -s android/app/google-services.json
+          flutter pub get --enforce-lockfile
+
+      - name: Regression tests
+        working-directory: simple_live_app
+        run: flutter test --no-pub --reporter expanded
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: python3 .github/scripts/android_release.py signing
+
+      - name: Build signed ARM64 APK from source
+        working-directory: simple_live_app
+        run: flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
+
+      - name: Verify APK identity, signature, native components and checksums
+        run: python3 .github/scripts/android_release.py verify
+
+      - name: Archive verified build before publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-${{ github.sha }}
+          path: release-out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Replace existing release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 .github/scripts/android_release.py publish
+
+      - name: Remove signing files
+        if: always()
+        run: |
+          rm -f simple_live_app/android/key.properties "$RUNNER_TEMP/slive-release.p12"

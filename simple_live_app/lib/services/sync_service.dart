@@ -37,17 +37,19 @@ class SyncService extends GetxService {
 
   var deviceId = "";
 
+  Future<void>? _udpReady;
+
   @override
   void onInit() {
     Log.d('TVService init');
     deviceId = (const Uuid().v4()).split('-').first;
-    listenUDP();
+    _udpReady = listenUDP();
     initServer();
     super.onInit();
   }
 
   /// 监听其他端UDP广播的回复
-  void listenUDP() async {
+  Future<void> listenUDP() async {
     udp = await UDP.bind(Endpoint.any(port: const Port(udpPort)));
     udp!.asStream().listen(listenUdp);
   }
@@ -89,8 +91,11 @@ class SyncService extends GetxService {
   }
 
   /// 发送UDP广播至其他端
-  void sendHello() async {
-    await udp!.send(
+  Future<void> sendHello() async {
+    await _udpReady;
+    final socket = udp;
+    if (socket == null) return;
+    await socket.send(
       json.encode({
         "id": deviceId,
         "type": "hello",
@@ -103,7 +108,10 @@ class SyncService extends GetxService {
   }
 
   /// UDP广播自身信息
-  void sendInfo() async {
+  Future<void> sendInfo() async {
+    await _udpReady;
+    final socket = udp;
+    if (socket == null) return;
     //var ip = await getLocalIP();
 
     var name = await getDeviceName();
@@ -117,7 +125,7 @@ class SyncService extends GetxService {
       //"port": httpPort,
     };
 
-    await udp!.send(
+    await socket.send(
       json.encode(data).codeUnits,
       Endpoint.broadcast(
         port: const Port(udpPort),
@@ -182,33 +190,37 @@ class SyncService extends GetxService {
     return ip ?? "";
   }
 
+  /// HTTP handler shared by the server and in-process transport tests.
+  shelf.Handler createHandler() {
+    var serverRouter = Router();
+    serverRouter.get('/', _helloRequest);
+    serverRouter.get('/info', _infoRequest);
+    serverRouter.post('/sync/follow', _syncFollowUserReuqest);
+    serverRouter.post('/sync/tag', _syncFollowUserTagRequest);
+    serverRouter.post('/sync/history', _syncHistoryReuqest);
+    serverRouter.post('/sync/blocked_word', _syncBlockedWordReuqest);
+    serverRouter.post('/sync/account/account', _syncAccountRequest);
+    return serverRouter.call;
+  }
+
   /// 初始化HTTP服务
   void initServer() async {
     try {
-      var serverRouter = Router();
-      serverRouter.get('/', _helloRequest);
-      serverRouter.get('/info', _infoRequest);
-      serverRouter.post('/sync/follow', _syncFollowUserReuqest);
-      serverRouter.post('/sync/tag', _syncFollowUserTagRequest);
-      serverRouter.post('/sync/history', _syncHistoryReuqest);
-      serverRouter.post('/sync/blocked_word', _syncBlockedWordReuqest);
-      serverRouter.post('/sync/account/account', _syncAccountRequest);
-
-      var server = await shelf_io.serve(
-        serverRouter.call,
+      server = await shelf_io.serve(
+        createHandler(),
         InternetAddress.anyIPv4,
         httpPort,
       );
 
       // Enable content compression
-      server.autoCompress = true;
+      server!.autoCompress = true;
 
       httpRunning.value = true;
 
       var ip = await getLocalIP();
       ipAddress.value = ip;
 
-      Log.d('Serving at http://$ip:${server.port}');
+      Log.d('Serving at http://$ip:${server!.port}');
     } catch (e) {
       httpErrorMsg.value = e.toString();
       Log.logPrint(e);
@@ -237,6 +249,20 @@ class SyncService extends GetxService {
     });
   }
 
+  /// Decode every record before touching storage (also rejects non-list roots).
+  static List<T> decodeRecords<T>(String body, T Function(Map<String, dynamic>) fromJson) {
+    final decoded = jsonDecode(body);
+    if (decoded is! List) {
+      throw const FormatException('Sync payload must be a list');
+    }
+    return decoded.map((item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Sync record must be an object');
+      }
+      return fromJson(item);
+    }).toList();
+  }
+
   /// 同步关注用户列表
   Future<shelf.Response> _syncFollowUserReuqest(shelf.Request request) async {
     try {
@@ -244,14 +270,11 @@ class SyncService extends GetxService {
 
       var body = await request.readAsString();
       Log.d('_syncFollowUserReuqest: $body');
-      var jsonBody = json.decode(body);
+      final users = decodeRecords(body, FollowUser.fromJson);
       if (overlay == 1) {
         await DBService.instance.followBox.clear();
       }
-      for (var item in jsonBody) {
-        var user = FollowUser.fromJson(item);
-        await DBService.instance.followBox.put(user.id, user);
-      }
+      await DBService.instance.followBox.putAll({for (final user in users) user.id: user});
 
       SmartDialog.showToast('已同步关注用户列表');
       EventBus.instance.emit(Constant.kUpdateFollow, 0);
@@ -274,14 +297,11 @@ class SyncService extends GetxService {
 
       var body = await request.readAsString();
       Log.d('_syncFollowUserTagRequest: $body');
-      var jsonBody = json.decode(body);
+      final tags = decodeRecords(body, FollowUserTag.fromJson);
       if (overlay == 1) {
         await DBService.instance.tagBox.clear();
       }
-      for (var item in jsonBody) {
-        var tag = FollowUserTag.fromJson(item);
-        await DBService.instance.tagBox.put(tag.id, tag);
-      }
+      await DBService.instance.tagBox.putAll({for (final tag in tags) tag.id: tag});
 
       SmartDialog.showToast('已同步标签列表');
       EventBus.instance.emit(Constant.kUpdateFollow, 0);
@@ -303,21 +323,8 @@ class SyncService extends GetxService {
       var overlay = int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
       var body = await request.readAsString();
       Log.d('_syncFollowUserReuqest: $body');
-      var jsonBody = json.decode(body);
-      if (overlay == 1) {
-        await DBService.instance.historyBox.clear();
-      }
-      for (var item in jsonBody) {
-        var history = History.fromJson(item);
-        if (DBService.instance.historyBox.containsKey(history.id)) {
-          var old = DBService.instance.historyBox.get(history.id);
-          //如果本地的更新时间比较新，就不更新
-          if (old!.updateTime.isAfter(history.updateTime)) {
-            continue;
-          }
-        }
-        await DBService.instance.addOrUpdateHistory(history);
-      }
+      final histories = decodeRecords(body, History.fromJson);
+      await receiveHistories(histories, overlay: overlay == 1);
 
       SmartDialog.showToast('已同步观看记录');
       EventBus.instance.emit(Constant.kUpdateHistory, 0);
@@ -331,6 +338,19 @@ class SyncService extends GetxService {
         'message': e.toString(),
       });
     }
+  }
+
+  /// All records have already been parsed, so malformed input cannot partially write.
+  static Future<void> receiveHistories(List<History> histories, {required bool overlay}) async {
+    final box = DBService.instance.historyBox;
+    final updates = <String, History>{};
+    for (final history in histories) {
+      final old = updates[history.id] ?? (overlay ? null : box.get(history.id));
+      if (old != null && old.updateTime.isAfter(history.updateTime)) continue;
+      updates[history.id] = history;
+    }
+    if (overlay) await box.clear();
+    await box.putAll(updates);
   }
 
   /// 同步弹幕屏蔽词

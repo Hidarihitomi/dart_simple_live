@@ -31,7 +31,11 @@ class CouiSegmented extends StatelessWidget implements PreferredSizeWidget {
           unselectedLabelColor: colors.onSurfaceVariant,
           labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
           unselectedLabelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-          labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 8),
+          // A segmented control divides its available width, even with four
+          // segments. Scrolling would give labels unbounded widths (breaking
+          // Row/Flexible platform labels) and hide room controls offscreen.
+          isScrollable: false,
           indicatorSize: TabBarIndicatorSize.tab,
           dividerHeight: 0,
           splashBorderRadius: BorderRadius.circular(12),

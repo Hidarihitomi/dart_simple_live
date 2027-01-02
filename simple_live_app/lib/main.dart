@@ -23,6 +23,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/app/utils/listen_fourth_button.dart';
 import 'package:simple_live_app/firebase_options.dart';
 import 'package:simple_live_app/hive_registrar.g.dart';
+import 'package:simple_live_app/modules/live_room/player/fullscreen_rotation.dart';
 import 'package:simple_live_app/modules/other/debug_log_page.dart';
 import 'package:simple_live_app/modules/settings/appstyle_settings/appstyle_setting_contorller.dart';
 import 'package:simple_live_app/routes/app_analytics_observer.dart';
@@ -47,6 +48,7 @@ import 'package:window_manager/window_manager.dart';
 
 void main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) unawaited(FullscreenRotation.restoreUserOrientation());
   final action = arguments.isEmpty ? null : arguments.first.toLowerCase();
   var path = (await getApplicationSupportDirectory()).path;
   if (!Platform.isAndroid && !Platform.isIOS) {
@@ -216,77 +218,99 @@ class MyApp extends StatelessWidget {
             toastBuilder: CouiToast.new,
             builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
               value: Theme.of(context).appBarTheme.systemOverlayStyle ?? SystemUiOverlayStyle.dark,
-              child: MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.3,
-                child: Stack(
-                  children: [
-                    //侧键返回
-                    RawGestureDetector(
-                      excludeFromSemantics: true,
-                      gestures: <Type, GestureRecognizerFactory>{
-                        FourthButtonTapGestureRecognizer:
-                            GestureRecognizerFactoryWithHandlers<FourthButtonTapGestureRecognizer>(
-                          () => FourthButtonTapGestureRecognizer(),
-                          (FourthButtonTapGestureRecognizer instance) {
-                            instance.onTapDown = (TapDownDetails details) async {
-                              //如果处于全屏状态，退出全屏
-                              if (!Platform.isAndroid && !Platform.isIOS) {
-                                if (await windowManager.isFullScreen()) {
-                                  await windowManager.setFullScreen(false);
-                                  return;
-                                }
-                              }
-                              Get.back();
-                            };
-                          },
-                        ),
-                      },
-                      child: KeyboardListener(
-                        focusNode: FocusNode(),
-                        onKeyEvent: (KeyEvent event) async {
-                          if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
-                            // ESC退出全屏
-                            // 如果处于全屏状态，退出全屏
+              // Preserve the system text scaler for accessibility.
+              child: Stack(
+                children: [
+                  //侧键返回
+                  RawGestureDetector(
+                    excludeFromSemantics: true,
+                    gestures: <Type, GestureRecognizerFactory>{
+                      FourthButtonTapGestureRecognizer:
+                          GestureRecognizerFactoryWithHandlers<FourthButtonTapGestureRecognizer>(
+                        () => FourthButtonTapGestureRecognizer(),
+                        (FourthButtonTapGestureRecognizer instance) {
+                          instance.onTapDown = (TapDownDetails details) async {
+                            //如果处于全屏状态，退出全屏
                             if (!Platform.isAndroid && !Platform.isIOS) {
                               if (await windowManager.isFullScreen()) {
                                 await windowManager.setFullScreen(false);
-                                EventBus.instance.emit(EventBus.kEscapePressed, 0);
                                 return;
                               }
                             }
-                          }
+                            Get.back();
+                          };
                         },
-                        child: child!,
                       ),
-                    ),
+                    },
+                    child: _KeyboardEscapeHandler(child: child!),
+                  ),
 
-                    //查看DEBUG日志按钮
-                    //只在Debug、Profile模式显示
-                    Visibility(
-                      visible: !kReleaseMode,
-                      child: Positioned(
-                        right: 12,
-                        bottom: 100 + context.mediaQueryViewPadding.bottom,
-                        child: Opacity(
-                          opacity: 0.4,
-                          child: ElevatedButton(
-                            child: const Text("DEBUG LOG"),
-                            onPressed: () {
-                              Get.bottomSheet(
-                                const DebugLogPage(),
-                              );
-                            },
-                          ),
+                  //查看DEBUG日志按钮
+                  //只在Debug、Profile模式显示
+                  Visibility(
+                    visible: !kReleaseMode,
+                    child: Positioned(
+                      right: 12,
+                      bottom: 100 + context.mediaQueryViewPadding.bottom,
+                      child: Opacity(
+                        opacity: 0.4,
+                        child: ElevatedButton(
+                          child: const Text("DEBUG LOG"),
+                          onPressed: () {
+                            Get.bottomSheet(
+                              const DebugLogPage(),
+                            );
+                          },
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
         );
       });
     });
+  }
+}
+
+class _KeyboardEscapeHandler extends StatefulWidget {
+  const _KeyboardEscapeHandler({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeyboardEscapeHandler> createState() => _KeyboardEscapeHandlerState();
+}
+
+class _KeyboardEscapeHandlerState extends State<_KeyboardEscapeHandler> {
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode();
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return KeyboardListener(
+      focusNode: _focusNode,
+      onKeyEvent: (event) async {
+        if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) return;
+        if (!Platform.isAndroid && !Platform.isIOS && await windowManager.isFullScreen()) {
+          await windowManager.setFullScreen(false);
+          EventBus.instance.emit(EventBus.kEscapePressed, 0);
+        }
+      },
+      child: widget.child,
+    );
   }
 }

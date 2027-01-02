@@ -263,6 +263,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('过期请求失败不覆盖新搜索的成功状态', () async {
+    final api = _Site();
+    final search = SearchListController(api.wrap())..keyword = '旧';
+    final old = search.refreshData();
+    search.keyword = '新';
+    await search.refreshData();
+    api.pending.completeError(Exception('旧请求出错'));
+    await old;
+    expect(search.pageError.value, isFalse);
+    expect(search.errorMsg.value, isEmpty);
+    expect(search.list.single.roomId, '1');
+    expect(search.canLoadMore.value, isTrue);
+  });
+
+  testWidgets('窄屏双倍字号下主播状态保持单行，无效房间号不能跳转', (tester) async {
+    _screen(tester);
+    tester.view.physicalSize = const Size(240, 1024);
+    _setupSearch({});
+    final search = Get.find<SearchListController>(tag: 'huya');
+    search.searchMode.value = 1;
+    for (final id in ['77', '0', ' null ', ' ']) {
+      search.list.add(LiveAnchorItem(roomId: id, avatar: '', userName: '主播$id', liveStatus: false));
+    }
+    await tester.pumpWidget(MaterialApp(
+        builder: _largeText, theme: CouiTheme.build(brightness: Brightness.dark), home: const SearchPage()));
+    await tester.pumpAndSettle();
+    final tiles = tester.widgetList<ListTile>(find.byType(ListTile));
+    expect(tiles.map((tile) => tile.onTap != null), [true, false, false, false]);
+    expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
+    final status = tester.renderObject<RenderParagraph>(find.text('未开播').first);
+    expect(status.getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 3)), hasLength(1));
+    expect(status.didExceedMaxLines, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('双倍字号的搜索页完整显示平台短名称', (tester) async {
     _screen(tester);
     _setupSearch({});

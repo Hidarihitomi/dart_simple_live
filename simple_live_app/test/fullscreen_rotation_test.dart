@@ -50,6 +50,15 @@ void main() {
     Get.reset();
   });
 
+  testWidgets('冷启动交还方向，但已挂载的全屏播放器不被覆盖', (tester) async {
+    await FullscreenRotation.restoreUserOrientation();
+    expect(calls.single.method, 'setScreenOrientationUser');
+    await tester.pumpWidget(const FullscreenRotation(child: SizedBox()));
+    await FullscreenRotation.restoreUserOrientation();
+    expect(calls.map((c) => c.method), ['setScreenOrientationUser', 'setLandscapeAuto']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final id in [Constant.kHuya, Constant.kDouyin]) {
     testWidgets('$id 仅全屏感应左右横屏，窗口变化不重复申请，退出后恢复用户方向', (tester) async {
       final room = _Controller(id);
@@ -84,6 +93,70 @@ void main() {
       expect(calls, hasLength(2));
     });
   }
+
+  testWidgets('全屏退后台交还方向，返回同一直播间恢复横屏和沉浸模式，不重建播放器', (tester) async {
+    final chrome = <MethodCall>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method.startsWith('SystemChrome.setEnabled')) chrome.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final room = _Controller(Constant.kHuya)
+      ..fullScreenState.value = true
+      ..lockControlsState.value = true;
+    tester.binding.addObserver(room);
+    addTearDown(() => tester.binding.removeObserver(room));
+    await tester.pumpWidget(MaterialApp(home: _Room(room)));
+    final original = room.globalPlayerKey.currentContext;
+    expect(original, isNotNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(calls.single.method, 'setLandscapeAuto');
+    expect(room.fullScreenState.value, isTrue);
+    for (var i = 0; i < 2; i++) {
+      chrome.clear();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final beforeFrame = calls.last.method;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(beforeFrame, 'setScreenOrientationUser');
+      expect(room.fullScreenState.value, isTrue);
+      expect(room.lockControlsState.value, isTrue);
+      expect(room.globalPlayerKey.currentContext, same(original));
+      expect(find.byType(FullscreenRotation), findsOneWidget);
+      expect(calls.last.method, 'setLandscapeAuto');
+      expect(calls, hasLength(3 + 2 * i));
+      expect(chrome.last.method, 'SystemChrome.setEnabledSystemUIOverlays');
+      expect(chrome.last.arguments, isEmpty);
+    }
+    room.lockControlsState.value = false;
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(room.fullScreenState.value, isFalse);
+    expect(calls.last.method, 'setScreenOrientationUser');
+    final count = calls.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(count));
+    expect(room.fullScreenState.value, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('恢复首帧前退出全屏或再切后台不会被旧回调拉回横屏', (tester) async {
+    final room = _Controller(Constant.kHuya)..fullScreenState.value = true;
+    tester.binding.addObserver(room);
+    addTearDown(() => tester.binding.removeObserver(room));
+    await tester.pumpWidget(MaterialApp(home: _Room(room)));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    room.exitFull();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls.map((c) => c.method), ['setLandscapeAuto', 'setScreenOrientationUser']);
+    expect(find.byType(FullscreenRotation), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('竖向直播全屏也只请求左右横屏，退出再进入时继续强制感应', (tester) async {
     final room = _Controller(Constant.kDouyin)..isVertical.value = true;

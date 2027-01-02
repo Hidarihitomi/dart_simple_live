@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -24,8 +25,10 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_block.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/danmaku/danmaku_emoticon.dart';
+import 'package:simple_live_app/modules/live_room/player/android_playback.dart';
 import 'package:simple_live_app/modules/live_room/player/playback_recovery.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_follow_list.dart';
 import 'package:simple_live_app/modules/live_room/player/player_option_list.dart';
 import 'package:simple_live_app/modules/live_room/player/room_aspect_ratio_input.dart';
 import 'package:simple_live_app/modules/live_room/room_block_input.dart';
@@ -37,8 +40,6 @@ import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/services/history_service.dart';
 import 'package:simple_live_app/services/platform_service.dart';
 import 'package:simple_live_app/rust/api/danmaku_mask.dart';
-import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
-import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/superchat_card.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -54,7 +55,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   late LiveDanmaku liveDanmaku;
   late DanmakuMask rustDanmakuMask;
 
-  List<LiveMessage> danmakuBuffer = [];
+  // 等待去重的队列与手动上翻时的最大聊天记录数一致，按到达顺序淘汰。
+  final danmakuBuffer = ListQueue<LiveMessage>();
+  static const _maxChatBacklog = _chatLimit * 3;
   Timer? danmakuTimer;
   bool _isProcessingBuffer = false;
 
@@ -85,7 +88,27 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   RxList<LiveSuperChatMessage> superChats = RxList<LiveSuperChatMessage>();
 
   /// 滚动控制
-  final ScrollController scrollController = ScrollController();
+  double? _chatOffset;
+  late final ScrollController scrollController = ScrollController(
+    keepScrollOffset: false,
+    onDetach: (position) {
+      if (disableAutoScroll.value && position.hasPixels) _chatOffset = position.pixels;
+    },
+    onAttach: (position) {
+      final offset = _chatOffset;
+      _chatOffset = null;
+      if (!disableAutoScroll.value || offset == null) {
+        _scheduleScroll();
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isClosed || !disableAutoScroll.value || !scrollController.positions.contains(position)) return;
+        if (position.hasContentDimensions) {
+          position.jumpTo(offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble());
+        }
+      });
+    },
+  );
 
   /// 聊天信息
   RxList<LiveMessage> messages = RxList<LiveMessage>();
@@ -118,6 +141,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   StreamSubscription<Duration>? _positionSubscription;
   Timer? _retry;
   Completer<void>? _retryWaiter;
+  Completer<void>? _foregroundWaiter;
+  Duration? _probePosition;
+  Duration _probeProgress = Duration.zero;
+  bool _probingBackground = false;
   PlaybackRecovery _recovery = PlaybackRecovery();
   Worker? _accountWorker;
   Account? _activeAccount;
@@ -126,6 +153,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   var countdown = 60.obs;
 
   Timer? autoExitTimer;
+  Timer? _autoExitGraceTimer;
 
   /// 设置的自动关闭时间（分钟）
   var autoExitMinutes = 60.obs;
@@ -201,6 +229,66 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _initDanmakuMask();
     super.onInit();
     _positionSubscription = player.stream.position.listen(onPlaybackPosition);
+    if (Platform.isAndroid) {
+      _androidPlayback = AndroidPlayback(player, pauseFromNotification)..attach();
+      _tracksSubscription = player.stream.tracks.listen((_) => _syncPlayback());
+      _playingListener = player.stream.playing.listen((_) => _syncPlayback());
+      _autoPauseWorker = ever(AppSettingsController.instance.playerAutoPause, (_) => _syncPlayback());
+      _syncPlayback();
+    }
+  }
+
+  AndroidPlayback? _androidPlayback;
+  StreamSubscription<Tracks>? _tracksSubscription;
+  StreamSubscription<bool>? _playingListener;
+  Worker? _autoPauseWorker;
+  final notificationPaused = false.obs;
+
+  void _syncPlayback() {
+    _androidPlayback?.update(
+      background: isBackground,
+      allow: !AppSettingsController.instance.playerAutoPause.value && !notificationPaused.value,
+    );
+  }
+
+  @override
+  void onPipTransitionChanged() {
+    if (isClosed) return;
+    if (!_pauseInBackground) _releaseForegroundWaiter();
+    _syncPlayback();
+  }
+
+  Future<void> pauseFromNotification() async {
+    if (isClosed || notificationPaused.value) return;
+    notificationPaused.value = true;
+    final request = ++_playRequest;
+    _cancelRetry();
+    _step = _PlaybackStep.idle;
+    try {
+      await player.pause();
+    } catch (error) {
+      // A late failure belongs to this action, not to a newer source or pause.
+      if (!isClosed && request == _playRequest) notificationPaused.value = false;
+      Log.logPrint(error);
+    }
+    if (!isClosed && request == _playRequest) _syncPlayback();
+  }
+
+  Future<void> resumeFromNotificationPause() async {
+    if (isClosed || !notificationPaused.value) return;
+    final request = ++_playRequest;
+    notificationPaused.value = false;
+    if (player.state.completed || player.state.playlist.medias.isEmpty) {
+      await getPlayQualities();
+      return;
+    }
+    try {
+      await player.play();
+    } catch (error) {
+      if (!isClosed && request == _playRequest) notificationPaused.value = true;
+      Log.logPrint(error);
+    }
+    if (!isClosed && request == _playRequest) _syncPlayback();
   }
 
   void _initDanmakuMask() async {
@@ -293,31 +381,35 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void setAutoExit() {
-    if (!autoExitEnable.value) {
-      autoExitTimer?.cancel();
-      return;
-    }
     autoExitTimer?.cancel();
+    _autoExitGraceTimer?.cancel();
+    _autoExitGraceTimer = null;
+    if (isClosed || !autoExitEnable.value) return;
     countdown.value = autoExitMinutes.value * 60;
     autoExitTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
       countdown.value -= 1;
       if (countdown.value <= 0) {
-        timer = Timer(const Duration(seconds: 10), () async {
+        timer.cancel();
+        bool current() => !isClosed && autoExitEnable.value && identical(autoExitTimer, timer);
+        Future<void> closeIfCurrent() async {
+          if (!current()) return;
           await WakelockPlus.disable();
-          exit(0);
-        });
-        autoExitTimer?.cancel();
-        var delay = await Utils.showAlertDialog("定时关闭已到时,是否延迟关闭?",
+          if (current()) exit(0);
+        }
+
+        final grace = Timer(const Duration(seconds: 10), closeIfCurrent);
+        _autoExitGraceTimer = grace;
+        final delay = await Utils.showAlertDialog("定时关闭已到时,是否延迟关闭?",
             title: "延迟关闭", confirm: "延迟", cancel: "关闭", selectable: true);
+        if (!current() || !grace.isActive) return;
+        grace.cancel();
+        _autoExitGraceTimer = null;
+        delayAutoExit.value = delay;
         if (delay) {
-          timer.cancel();
-          delayAutoExit.value = true;
           showAutoExitSheet();
           setAutoExit();
         } else {
-          delayAutoExit.value = false;
-          await WakelockPlus.disable();
-          exit(0);
+          await closeIfCurrent();
         }
       }
     });
@@ -337,7 +429,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   // 手动上翻时保留三倍聊天记录。恢复自动滚动后立即收回额外缓存。
   void _trimChat() {
-    final limit = disableAutoScroll.value ? _chatLimit * 3 : _chatLimit;
+    final limit = disableAutoScroll.value ? _maxChatBacklog : _chatLimit;
     if (messages.length > limit) messages.removeRange(0, messages.length - limit);
   }
 
@@ -439,7 +531,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
       //  messages.length>n 预加载部分弹幕后启用去重功能
       if (AppSettingsController.instance.danmakuMaskEnable.value && messages.length > 50) {
-        danmakuBuffer.add(msg);
+        if (danmakuBuffer.length >= _maxChatBacklog) danmakuBuffer.removeFirst();
+        danmakuBuffer.addLast(msg);
       } else {
         _appendMessages([msg]);
         if (!liveStatus.value || isBackground) {
@@ -540,25 +633,39 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   /// 添加一条系统消息
-  void addSysMsg(String msg) {
-    _appendMessages([
-      LiveMessage(
-        type: LiveMessageType.chat,
-        userName: "LiveSysMessage",
-        message: msg,
-        color: LiveMessageColor.white,
-      ),
-    ]);
+  LiveMessage? _connectionStatus;
+
+  // 只替换本房间的连接进度，不按文案匹配用户消息或其他系统通知。
+  void _clearConnectionStatus() {
+    final previous = _connectionStatus;
+    _connectionStatus = null;
+    if (previous == null) return;
+    final index = messages.indexWhere((item) => identical(item, previous));
+    if (index >= 0) messages.removeAt(index);
+  }
+
+  void addSysMsg(String msg, {bool connectionStatus = false}) {
+    final item = LiveMessage(
+      type: LiveMessageType.chat,
+      userName: "LiveSysMessage",
+      message: msg,
+      color: LiveMessageColor.white,
+    );
+    if (connectionStatus) {
+      _clearConnectionStatus();
+      _connectionStatus = item;
+    }
+    _appendMessages([item]);
   }
 
   /// 接收到WebSocket关闭信息
   void onWSClose(String msg) {
-    addSysMsg(msg);
+    addSysMsg(msg, connectionStatus: true);
   }
 
   /// WebSocket准备就绪
   void onWSReady() {
-    addSysMsg("弹幕服务器连接正常");
+    addSysMsg("弹幕服务器连接正常", connectionStatus: true);
   }
 
   void watchPlaybackAccount() {
@@ -578,6 +685,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void _clearPlayback() {
+    notificationPaused.value = false;
     _playRequest++;
     _menuVersion++;
     _cancelRetry();
@@ -603,9 +711,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       error = null;
       _roomErrorStack = null;
       loadError.value = false;
-      addSysMsg("正在读取直播间信息");
+      addSysMsg("正在读取直播间信息", connectionStatus: true);
       final room = await site.liveSite.getRoomDetail(roomId: roomId);
       if (request != _roomRequest || isClosed) return;
+      _clearConnectionStatus();
       detail.value = room;
 
       if (site.id == Constant.kDouyin) {
@@ -643,7 +752,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       if (liveStatus.value) {
         getSuperChatMessage();
         unawaited(getPlayQualities());
-        addSysMsg("开始连接弹幕服务器");
+        addSysMsg("开始连接弹幕服务器", connectionStatus: true);
         initDanmau();
         liveDanmaku.start(detail.value?.danmakuData);
       } else {
@@ -655,6 +764,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
     } catch (e, stack) {
       if (request != _roomRequest || isClosed) return;
+      _clearConnectionStatus();
       Log.w('读取直播间信息失败');
       error = e;
       _roomErrorStack = stack;
@@ -690,6 +800,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     var room = current;
     if (qualityIndex != null && !qualities.asMap().containsKey(qualityIndex)) return;
     if (lineIndex != null && !playUrls.asMap().containsKey(lineIndex)) return;
+    if (automatic && notificationPaused.value) return;
+    notificationPaused.value = false;
     final request = ++_playRequest;
     bool stale() => request != _playRequest || isClosed;
     _cancelRetry();
@@ -759,8 +871,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         }
         var line = lineIndex ?? 0;
         // 首播和自动重试沿用同一个次数上限。手动切换失败时保留在播选项。
-        _step = _PlaybackStep.opening;
         while (true) {
+          // media_kit 只暂停已经打开的流，不能阻止延迟的 open() 在后台重新开始播放。
+          while (_pauseInBackground) {
+            _step = _PlaybackStep.recovering;
+            await (_foregroundWaiter ??= Completer<void>()).future;
+            if (stale()) return;
+          }
+          _step = _PlaybackStep.opening;
           var url = urls[line];
           if (AppSettingsController.instance.playerForceHttps.value) {
             url = url.replaceFirst(RegExp('^http://'), 'https://');
@@ -774,13 +892,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           if (stale()) return;
           if (_openFailure == null) break;
           if (_openFailure != PlaybackFailure.other || (!automatic && playUrls.isNotEmpty)) throw _openFailure!;
-          final retry = plan.retry(line, urls.length);
-          if (retry == null) throw _openFailure!;
+          final delay = plan.retryDelay(line, urls.length);
+          if (delay == null) throw _openFailure!;
           final waiter = _retryWaiter = Completer<void>();
-          _retry = Timer(retry.delay, _cancelRetry);
+          _retry = Timer(delay, _cancelRetry);
           await waiter.future;
           if (stale()) return;
           if (_openFailure != PlaybackFailure.other) throw _openFailure!;
+          final retry = plan.retry(line, urls.length);
+          if (retry == null) throw _openFailure!;
           _openFailure = null;
           line = retry.line;
         }
@@ -822,12 +942,40 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void onPlaybackPosition(Duration position) {
+    if (_probingBackground) {
+      final last = _probePosition;
+      _probePosition = position;
+      if (last != null) {
+        final delta = position - last;
+        // 不把单次迟到的进度或直播时间戳跳变当成播放已恢复。
+        if (delta.isNegative || delta > const Duration(seconds: 1)) {
+          _probeProgress = Duration.zero;
+        } else {
+          _probeProgress += delta;
+        }
+        if (_probeProgress >= const Duration(milliseconds: 1500)) {
+          _cancelRetry();
+          Log.d('后台播放进度持续推进，取消本次普通错误重试');
+        }
+      }
+    }
     if (_step == _PlaybackStep.idle && _retry?.isActive != true && playUrls.isNotEmpty) {
       _recovery.recordPosition(position);
     }
   }
 
+  bool get _pauseInBackground => isBackground && !pipActiveOrPending && AppSettingsController.instance.playerAutoPause.value;
+
+  void _releaseForegroundWaiter() {
+    _foregroundWaiter?.complete();
+    _foregroundWaiter = null;
+  }
+
   void _cancelRetry() {
+    _probingBackground = false;
+    _probePosition = null;
+    _probeProgress = Duration.zero;
+    _releaseForegroundWaiter();
     _retry?.cancel();
     _retry = null;
     _retryWaiter?.complete();
@@ -847,35 +995,45 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void mediaEnd() {
     super.mediaEnd();
     // 换源过程中上一条流也会结束，不能据此判断新流打开失败。
-    if (_step != _PlaybackStep.opening) _recover(PlaybackFailure.other);
+    if (_step != _PlaybackStep.opening) _recover(PlaybackFailure.other, ended: true);
   }
 
   @override
   void mediaError(String error) => _recover(PlaybackFailure.classify(error));
 
-  void _recover(PlaybackFailure failure) {
-    if (isClosed) return;
+  void _recover(PlaybackFailure failure, {bool ended = false}) {
+    if (isClosed || notificationPaused.value) return;
     if (_step == _PlaybackStep.opening) {
       _recordOpenFailure(failure);
       return;
     }
     if (_step == _PlaybackStep.recovering && failure.restricted) {
-      // 过期刷新还在等平台响应时收到拒绝，不再用它继续取流。
+      // 过期刷新时收到拒绝，停止取流。首播还没有已提交的线路，也要提示原因。
       _playRequest++;
+      _cancelRetry();
       _step = _PlaybackStep.idle;
+    } else if (_step != _PlaybackStep.idle || playUrls.isEmpty || _recovery.blocked) {
+      return;
     }
-    if (_step != _PlaybackStep.idle || playUrls.isEmpty || _recovery.blocked) return;
     // 同一故障可能同时报告 error 和 completed。限制类错误优先取消等待中的自动请求。
-    if (failure == PlaybackFailure.other && _retry?.isActive == true) return;
-    _retry?.cancel();
+    if (failure == PlaybackFailure.other && _retry?.isActive == true && !(ended && _probingBackground)) return;
+    _cancelRetry();
     if (failure == PlaybackFailure.expired && !_recovery.reopened) {
+      // 从排队起就合并重复的 410，避免反复重置计时器。
+      _step = _PlaybackStep.recovering;
       _retry = Timer(const Duration(milliseconds: 450), () => _selectPlayback(automatic: true, reopen: true));
       return;
     }
     if (failure == PlaybackFailure.other) {
-      final retry = _recovery.retry(currentLineIndex, playUrls.length);
-      if (retry != null) {
-        _retry = Timer(retry.delay, () => _selectPlayback(automatic: true, lineIndex: retry.line));
+      final delay = _recovery.retryDelay(currentLineIndex, playUrls.length);
+      if (delay != null) {
+        // 音频继续推进时，不因普通错误提示直接重开直播。明确结束、过期、限流不适用。
+        _probingBackground = isBackground && !ended && !_pauseInBackground;
+        _retry = Timer(_probingBackground ? const Duration(seconds: 3) : delay, () {
+          _probingBackground = false;
+          final retry = _recovery.retry(currentLineIndex, playUrls.length);
+          if (retry != null) _selectPlayback(automatic: true, lineIndex: retry.line);
+        });
         return;
       }
     }
@@ -1088,24 +1246,20 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     );
   }
 
-  void showAspectRatioSheet() {
+  Future<void> showAspectRatioSheet() async {
     final settings = AppSettingsController.instance;
-    Utils.showBottomSheet(
+    final result = await Utils.showBottomSheet<(int, int)>(
       title: '自定义缩放比例',
       wrapContent: true,
-      child: RoomAspectRatioInput(
-        width: settings.aspectWidth.value,
-        height: settings.aspectHeight.value,
-        onApply: (width, height) {
-          settings.setAspectWidth(width);
-          settings.setAspectHeight(height);
-          settings.setAspectByUser(width / height);
-          settings.setScaleMode(5);
-          updateScaleMode();
-          Get.back();
-        },
-      ),
+      child: RoomAspectRatioInput(width: settings.aspectWidth.value, height: settings.aspectHeight.value),
     );
+    if (result == null || isClosed) return;
+    final (width, height) = result;
+    settings.setAspectWidth(width);
+    settings.setAspectHeight(height);
+    settings.setAspectByUser(width / height);
+    settings.setScaleMode(5);
+    updateScaleMode();
   }
 
   void showFollowBlockShield({bool blockWords = true}) {
@@ -1185,44 +1339,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void showFollowUserSheet() {
     Utils.showBottomSheet(
       title: "关注列表",
-      child: Obx(
-        () => Stack(
-          children: [
-            RefreshIndicator(
-              onRefresh: FollowService.instance.loadData,
-              child: ListView.builder(
-                itemCount: FollowService.instance.liveList.length,
-                itemBuilder: (_, i) {
-                  var item = FollowService.instance.liveList[i];
-                  return Obx(
-                    () => FollowUserItem(
-                      item: item,
-                      playing: rxSite.value.id == item.siteId && rxRoomId.value == item.roomId,
-                      onTap: () {
-                        Get.back();
-                        resetRoom(
-                          Sites.allSites[item.siteId]!,
-                          item.roomId,
-                        );
-                      },
-                    ),
-                  );
-                },
-              ),
-            ),
-            if (Platform.isLinux || Platform.isWindows || Platform.isMacOS)
-              Positioned(
-                right: 12,
-                bottom: 12,
-                child: Obx(
-                  () => DesktopRefreshButton(
-                    refreshing: FollowService.instance.updating.value,
-                    onPressed: FollowService.instance.loadData,
-                  ),
-                ),
-              ),
-          ],
-        ),
+      child: PlayerFollowList(
+        isPlaying: (item) => site.id == item.siteId && roomId == item.roomId,
+        onSelected: (site, roomId) {
+          Get.back();
+          resetRoom(site, roomId);
+        },
       ),
     );
   }
@@ -1319,32 +1441,40 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     );
   }
 
-  void openNaviteAPP() async {
+  Future<void> openNaviteAPP() async {
+    final current = detail.value;
+    if (current == null) {
+      SmartDialog.showToast('房间信息尚未加载');
+      return;
+    }
     var naviteUrl = "";
     var webUrl = "";
-    if (site.id == Constant.kBiliBili) {
-      naviteUrl = "bilibili://live/${detail.value?.roomId}";
-      webUrl = "https://live.bilibili.com/${detail.value?.roomId}";
-    } else if (site.id == Constant.kDouyin) {
-      var args = detail.value?.danmakuData as DouyinDanmakuArgs;
-      naviteUrl = "snssdk1128://webcast_room?room_id=${args.roomId}";
-      webUrl = "https://live.douyin.com/${args.webRid}";
-    } else if (site.id == Constant.kHuya) {
-      var args = detail.value?.danmakuData as HuyaDanmakuArgs;
-      naviteUrl =
-          "yykiwi://homepage/index.html?banneraction=https%3A%2F%2Fdiy-front.cdn.huya.com%2Fzt%2Ffrontpage%2Fcc%2Fupdate.html%3Fhyaction%3Dlive%26channelid%3D${args.subSid}%26subid%3D${args.subSid}%26liveuid%3D${args.subSid}%26screentype%3D1%26sourcetype%3D0%26fromapp%3Dhuya_wap%252Fclick%252Fopen_app_guide%26&fromapp=huya_wap/click/open_app_guide";
-      webUrl = "https://www.huya.com/${detail.value?.roomId}";
-    } else if (site.id == Constant.kDouyu) {
-      naviteUrl =
-          "douyulink://?type=90001&schemeUrl=douyuapp%3A%2F%2Froom%3FliveType%3D0%26rid%3D${detail.value?.roomId}";
-      webUrl = "https://www.douyu.com/${detail.value?.roomId}";
-    }
     try {
-      await launchUrlString(naviteUrl, mode: LaunchMode.externalApplication);
+      if (site.id == Constant.kBiliBili) {
+        naviteUrl = "bilibili://live/${current.roomId}";
+        webUrl = "https://live.bilibili.com/${current.roomId}";
+      } else if (site.id == Constant.kDouyin && current.danmakuData is DouyinDanmakuArgs) {
+        final args = current.danmakuData as DouyinDanmakuArgs;
+        naviteUrl = "snssdk1128://webcast_room?room_id=${args.roomId}";
+        webUrl = "https://live.douyin.com/${args.webRid}";
+      } else if (site.id == Constant.kHuya && current.danmakuData is HuyaDanmakuArgs) {
+        final args = current.danmakuData as HuyaDanmakuArgs;
+        naviteUrl =
+            "yykiwi://homepage/index.html?banneraction=https%3A%2F%2Fdiy-front.cdn.huya.com%2Fzt%2Ffrontpage%2Fcc%2Fupdate.html%3Fhyaction%3Dlive%26channelid%3D${args.subSid}%26subid%3D${args.subSid}%26liveuid%3D${args.subSid}%26screentype%3D1%26sourcetype%3D0%26fromapp%3Dhuya_wap%252Fclick%252Fopen_app_guide%26&fromapp=huya_wap/click/open_app_guide";
+        webUrl = "https://www.huya.com/${current.roomId}";
+      } else if (site.id == Constant.kDouyu) {
+        naviteUrl = "douyulink://?type=90001&schemeUrl=douyuapp%3A%2F%2Froom%3FliveType%3D0%26rid%3D${current.roomId}";
+        webUrl = "https://www.douyu.com/${current.roomId}";
+      }
+      if (naviteUrl.isEmpty || webUrl.isEmpty) throw StateError('当前平台不支持打开外部 APP');
+      if (await launchUrlString(naviteUrl, mode: LaunchMode.externalApplication)) return;
+      SmartDialog.showToast('无法打开APP，将使用浏览器打开');
+      if (!await launchUrlString(webUrl, mode: LaunchMode.externalApplication)) {
+        SmartDialog.showToast('无法打开浏览器链接');
+      }
     } catch (e) {
       Log.logPrint(e);
-      SmartDialog.showToast("无法打开APP，将使用浏览器打开");
-      await launchUrlString(webUrl, mode: LaunchMode.externalApplication);
+      SmartDialog.showToast('无法打开外部链接');
     }
   }
 
@@ -1369,6 +1499,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 清除全部消息
     liveDanmaku.stop();
     danmakuBuffer.clear();
+    _chatOffset = null;
+    _connectionStatus = null;
     messages.clear();
     superChats.clear();
     danmakuController?.clear();
@@ -1384,6 +1516,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (request != _roomRequest || isClosed) return;
 
     // 刷新信息
+    resetRoomFullscreen();
     loadData();
     HistoryService.instance.reset("${site.id}_$roomId");
   }
@@ -1405,15 +1538,24 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     if (state == AppLifecycleState.paused && !isBackground) {
       isBackground = true;
+      suppressAutoFullscreenOnResume();
       danmakuController?.clear();
     } else if (state == AppLifecycleState.resumed && isBackground) {
       isBackground = false;
+      _releaseForegroundWaiter();
       danmakuController?.resume();
+    } else {
+      return;
     }
+    _syncPlayback();
   }
 
   @override
   void onClose() {
+    _tracksSubscription?.cancel();
+    _playingListener?.cancel();
+    _autoPauseWorker?.dispose();
+    _androidPlayback?.dispose();
     _playRequest++;
     _cancelRetry();
     _positionSubscription?.cancel();
@@ -1423,6 +1565,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     subscription?.cancel();
     scrollController.dispose();
     autoExitTimer?.cancel();
+    _autoExitGraceTimer?.cancel();
     danmakuTimer?.cancel();
     HistoryService.instance.stop();
 

@@ -28,8 +28,12 @@ class SearchListView extends StatelessWidget {
             final item = controller.list[i];
             if (item is LiveRoomItem) return LiveRoomCard(controller.site, item);
             final anchor = item as LiveAnchorItem;
+            final roomId = anchor.roomId.trim();
+            final canOpen = roomId.isNotEmpty && roomId != '0' && roomId != 'null';
             return CouiSurface(
               child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                horizontalTitleGap: 8,
                 leading: NetImage(anchor.avatar, width: 48, height: 48, borderRadius: 24),
                 title: Text(anchor.userName, maxLines: 1, overflow: TextOverflow.ellipsis),
                 subtitle: Row(
@@ -41,8 +45,8 @@ class SearchListView extends StatelessWidget {
                             Text(anchor.liveStatus ? '直播中' : '未开播', style: TextStyle(color: colors.onSurfaceVariant))),
                   ],
                 ),
-                trailing: Icon(Icons.chevron_right_rounded, color: colors.outline),
-                onTap: () => AppNavigator.toLiveRoomDetail(site: controller.site, roomId: anchor.roomId),
+                trailing: canOpen ? Icon(Icons.chevron_right_rounded, color: colors.outline) : null,
+                onTap: canOpen ? () => AppNavigator.toLiveRoomDetail(site: controller.site, roomId: roomId) : null,
               ),
             );
           },

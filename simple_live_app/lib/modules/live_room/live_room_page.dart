@@ -1,26 +1,22 @@
 import 'dart:io';
 
-import 'package:floating/floating.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:get/get.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
-import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/danmaku/chat_emoticon_span.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/fullscreen_rotation.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
+import 'package:simple_live_app/modules/live_room/player/player_follow_list.dart';
 import 'package:simple_live_app/modules/live_room/room_actions.dart';
 import 'package:simple_live_app/modules/settings/auto_exit_settings_page.dart';
-import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/context_menu.dart';
 import 'package:simple_live_app/widgets/coui/coui_segmented.dart';
 import 'package:simple_live_app/widgets/coui/coui_surface.dart';
-import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
-import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
@@ -37,6 +33,8 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   Widget build(BuildContext context) {
     final page = Obx(
       () {
+        // 三种布局互斥，不能同时挂载持有相同 GlobalKey 的播放器。
+        if (controller.pipActive.value) return buildMediaPlayer();
         if (controller.loadError.value) {
           return _buildLoadError(context);
         }
@@ -58,14 +56,8 @@ class LiveRoomPage extends GetView<LiveRoomController> {
         }
       },
     );
-    if (!Platform.isAndroid) {
-      return page;
-    }
-    return PiPSwitcher(
-      floating: controller.pip,
-      childWhenDisabled: page,
-      childWhenEnabled: buildMediaPlayer(),
-    );
+    // 切换全屏、画中画时普通布局会卸载，分段控制器应与房间页面同寿命。
+    return DefaultTabController(length: 4, child: page);
   }
 
   Widget _buildLoadError(BuildContext context) {
@@ -199,6 +191,15 @@ class LiveRoomPage extends GetView<LiveRoomController> {
           wakelock: false,
         ),
         Obx(() {
+          if (controller.notificationPaused.value) {
+            return Center(
+              child: FilledButton.icon(
+                onPressed: controller.resumeFromNotificationPause,
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('继续播放'),
+              ),
+            );
+          }
           if (controller.detail.value == null) return const SizedBox.shrink();
           final message = controller.liveStatus.value ? controller.errorMsg.value : '未开播';
           if (message.isEmpty) return const SizedBox.shrink();
@@ -369,71 +370,71 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   Widget buildMessageArea() {
-    return DefaultTabController(
-      length: 4,
-      child: Column(
-        children: [
-          Padding(
-            padding: AppStyle.edgeInsetsH12,
-            child: CouiSegmented(
-              tabs: [
-                const FittedBox(fit: BoxFit.scaleDown, child: Text('聊天', maxLines: 1)),
-                Obx(() => FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(controller.superChats.isEmpty ? 'SC' : 'SC (${controller.superChats.length})'))),
-                const FittedBox(fit: BoxFit.scaleDown, child: Text('关注', maxLines: 1)),
-                const FittedBox(fit: BoxFit.scaleDown, child: Text('设置', maxLines: 1)),
-              ],
-            ),
+    final area = Column(
+      children: [
+        Padding(
+          padding: AppStyle.edgeInsetsH12,
+          child: CouiSegmented(
+            tabs: [
+              const FittedBox(fit: BoxFit.scaleDown, child: Text('聊天', maxLines: 1)),
+              Obx(() => FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(controller.superChats.isEmpty ? 'SC' : 'SC (${controller.superChats.length})'))),
+              const FittedBox(fit: BoxFit.scaleDown, child: Text('关注', maxLines: 1)),
+              const FittedBox(fit: BoxFit.scaleDown, child: Text('设置', maxLines: 1)),
+            ],
           ),
-          Expanded(
-            child: TabBarView(
-              children: [
-                Obx(
-                  () => Stack(
-                    children: [
-                      ListView.separated(
-                        controller: controller.scrollController,
-                        separatorBuilder: (_, i) => Obx(
-                          () => SizedBox(
-                            // *2与原来的EdgeInsets.symmetric(vertical: )做兼容
-                            height: AppSettingsController.instance.chatTextGap.value * 2,
-                          ),
-                        ),
-                        padding: AppStyle.edgeInsetsA12,
-                        itemCount: controller.messages.length,
-                        itemBuilder: (context, i) {
-                          var item = controller.messages[i];
-                          return buildMessageItem(item, context);
-                        },
-                      ),
-                      Visibility(
-                        visible: controller.disableAutoScroll.value,
-                        child: Positioned(
-                          right: 12,
-                          bottom: 12,
-                          child: FilledButton.icon(
-                            onPressed: () {
-                              controller.disableAutoScroll.value = false;
-                              controller.chatScrollToBottom();
-                            },
-                            icon: const Icon(Icons.expand_more),
-                            label: const Text("最新"),
-                          ),
+        ),
+        Expanded(
+          child: TabBarView(
+            children: [
+              Obx(
+                () => Stack(
+                  children: [
+                    ListView.separated(
+                      controller: controller.scrollController,
+                      separatorBuilder: (_, i) => Obx(
+                        () => SizedBox(
+                          // *2与原来的EdgeInsets.symmetric(vertical: )做兼容
+                          height: AppSettingsController.instance.chatTextGap.value * 2,
                         ),
                       ),
-                    ],
-                  ),
+                      padding: AppStyle.edgeInsetsA12,
+                      itemCount: controller.messages.length,
+                      itemBuilder: (context, i) {
+                        var item = controller.messages[i];
+                        return buildMessageItem(item, context);
+                      },
+                    ),
+                    Visibility(
+                      visible: controller.disableAutoScroll.value,
+                      child: Positioned(
+                        right: 12,
+                        bottom: 12,
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            controller.disableAutoScroll.value = false;
+                            controller.chatScrollToBottom();
+                          },
+                          icon: const Icon(Icons.expand_more),
+                          label: const Text("最新"),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                buildSuperChats(),
-                buildFollowList(),
-                buildSettings(),
-              ],
-            ),
+              ),
+              buildSuperChats(),
+              buildFollowList(),
+              buildSettings(),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
+    return Builder(builder: (context) => DefaultTabController.maybeOf(context) == null
+        ? DefaultTabController(length: 4, child: area)
+        : area);
   }
 
   Widget buildMessageItem(LiveMessage message, BuildContext context) {
@@ -592,10 +593,14 @@ class LiveRoomPage extends GetView<LiveRoomController> {
                 onTap: controller.showPlayerSettingsSheet,
               ),
               AppStyle.divider,
-              SettingsAction(
-                title: "自定义画面尺寸",
-                onTap: controller.showAspectRatioSheet,
-              ),
+              Obx(() {
+                final settings = AppSettingsController.instance;
+                return SettingsAction(
+                  title: '自定义缩放比例',
+                  value: '${settings.aspectWidth.value}:${settings.aspectHeight.value}',
+                  onTap: controller.showAspectRatioSheet,
+                );
+              }),
             ],
           ),
         ),
@@ -604,43 +609,10 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   Widget buildFollowList() {
-    return Obx(
-      () => Stack(
-        children: [
-          RefreshIndicator(
-            onRefresh: FollowService.instance.loadData,
-            child: ListView.builder(
-              itemCount: FollowService.instance.liveList.length,
-              itemBuilder: (_, i) {
-                var item = FollowService.instance.liveList[i];
-                return Obx(
-                  () => FollowUserItem(
-                    item: item,
-                    playing: controller.rxSite.value.id == item.siteId && controller.rxRoomId.value == item.roomId,
-                    onTap: () {
-                      controller.resetRoom(
-                        Sites.allSites[item.siteId]!,
-                        item.roomId,
-                      );
-                    },
-                  ),
-                );
-              },
-            ),
-          ),
-          if (Platform.isLinux || Platform.isWindows || Platform.isMacOS)
-            Positioned(
-              right: 12,
-              bottom: 12,
-              child: Obx(
-                () => DesktopRefreshButton(
-                  refreshing: FollowService.instance.updating.value,
-                  onPressed: FollowService.instance.loadData,
-                ),
-              ),
-            ),
-        ],
-      ),
+    final room = controller;
+    return PlayerFollowList(
+      isPlaying: (item) => room.site.id == item.siteId && room.roomId == item.roomId,
+      onSelected: room.resetRoom,
     );
   }
 

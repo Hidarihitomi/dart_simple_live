@@ -17,7 +17,7 @@ import 'package:simple_live_app/widgets/coui/coui_theme.dart';
 class _Room extends RemoteSyncRoomController {
   _Room(super.roomId);
   @override
-  void connect() {}
+  Future<void> connect() async {}
 }
 
 class _Dav extends RemoteSyncWebDAVController {

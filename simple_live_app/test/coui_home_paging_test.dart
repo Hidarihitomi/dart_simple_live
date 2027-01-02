@@ -105,12 +105,82 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('上拉中预取失败不在松手时重复请求，新手势可重试，页尾只有单个居中圆环', (tester) async {
+    final pending = Completer<PageData<LiveRoomItem>>();
+    final c = _Feed((page) => page == 1 ? Future.value(_rooms(0)) : pending.future);
+    await _open(tester, c);
+    final position = c.scrollController.position;
+    position.jumpTo(position.maxScrollExtent - 240);
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(const Offset(165, 590));
+    await gesture.moveBy(const Offset(0, -30));
+    await gesture.moveBy(const Offset(0, -265));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, -90));
+    await tester.pump();
+    final ring = find.byType(CircularProgressIndicator);
+    void checkRing() {
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(ring, findsOneWidget);
+      expect(tester.getCenter(ring).dx, closeTo(180, 1));
+      expect(tester.getBottomLeft(ring).dy, lessThan(720 - 92));
+      expect(tester.getSize(ring).width, lessThanOrEqualTo(26));
+    }
+
+    expect(c.pages, [1, 2]);
+    checkRing();
+    expect(tester.widget<CircularProgressIndicator>(ring).value, isNull);
+    pending.completeError(TimeoutException('timeout'));
+    await tester.pump();
+    await tester.pump();
+    // A second finger touching during this same drag is not a new retry gesture.
+    final other = await tester.startGesture(const Offset(230, 320));
+    await other.up();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(c.pages, [1, 2]);
+    expect(find.textContaining('重试').hitTestable(), findsOneWidget);
+    final retry = await tester.startGesture(const Offset(165, 510));
+    await retry.moveBy(const Offset(0, -30));
+    await retry.moveBy(const Offset(0, -100));
+    await tester.pump();
+    checkRing();
+    expect(tester.widget<CircularProgressIndicator>(ring).value, 1);
+    await retry.up();
+    await tester.pumpAndSettle();
+    expect(c.pages, [1, 2, 2]);
+    expect(find.textContaining('重试').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('首屏未填满时自动补页，数据到末尾后停下', (tester) async {
     final c = _Feed((page) => page == 1 ? _rooms(0, count: 2) : _rooms(2, more: false));
     await _open(tester, c, size: const Size(880, 720));
     expect(c.pages, [1, 2]);
     expect(c.list, hasLength(22));
     expect(c.canLoadMore.value, isFalse);
+  });
+
+  testWidgets('短列表补页失败后重排不自动重试，手动重试返回空页后移除页尾', (tester) async {
+    var fail = true;
+    final c = _Feed((page) {
+      if (page == 1) return _rooms(0, count: 2);
+      if (fail) throw TimeoutException('timeout');
+      return _rooms(2, count: 0);
+    });
+    await _open(tester, c, size: const Size(880, 720));
+    tester.view.physicalSize = const Size(960, 780);
+    await tester.pumpAndSettle();
+    expect(c.pages, [1, 2]);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    fail = false;
+    await tester.tap(find.textContaining('重试'));
+    await tester.pumpAndSettle();
+    expect(c.pages, [1, 2, 2]);
+    expect(c.canLoadMore.value, isFalse);
+    expect(c.list, hasLength(2));
+    expect(find.textContaining('重试'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
   });
 
   test('推荐整页重复时跳过这一页，保留后续新房间', () async {

@@ -37,11 +37,15 @@ class PlayerOptionList extends StatelessWidget {
     Widget option(int index) {
       final active = index == selected;
       final badge = format?.call(index);
-      final title = Row(
+      // A format badge must yield a line too, rather than consuming all of a
+      // narrow tile's title width before accessibility-scaled text is laid out.
+      final title = Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Flexible(child: Text(labels[index])),
-          if (badge != null) ...[
-            AppStyle.hGap8,
+          Text(labels[index]),
+          if (badge != null)
             DecoratedBox(
               decoration: ShapeDecoration(color: colors.surfaceContainerHigh, shape: const StadiumBorder()),
               child: Padding(
@@ -49,17 +53,32 @@ class PlayerOptionList extends StatelessWidget {
                 child: Text(badge, style: Theme.of(context).textTheme.labelSmall),
               ),
             ),
-          ],
         ],
       );
       // 侧栏允许重选当前清晰度或线路，底部面板与画面尺寸保留单选组键盘导航。
       if (useCheckmark) {
-        return ListTile(
-          selected: active,
-          selectedTileColor: colors.primary.withAlpha(24),
-          title: title,
-          trailing: active ? Icon(Icons.check_rounded, color: colors.primary) : null,
-          onTap: () => onSelected(index),
+        // Each option owns its ink/clip, so selecting the first/middle/last
+        // row never produces the squared-off strip of a grouped card.
+        const shape = RoundedSuperellipseBorder(borderRadius: BorderRadius.all(Radius.circular(14)));
+        return Material(
+          color: Colors.transparent,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            shape: shape,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            selected: active,
+            selectedTileColor: colors.primary.withAlpha(24),
+            title: title,
+            // Reserve the same space before/after selection to avoid title and
+            // badge wrapping changes when the checkmark moves to another row.
+            trailing: SizedBox(
+              width: 24,
+              height: 24,
+              child: active ? Icon(Icons.check_rounded, color: colors.primary) : null,
+            ),
+            onTap: () => onSelected(index),
+          ),
         );
       }
       return RadioListTile<int>(
@@ -67,6 +86,22 @@ class PlayerOptionList extends StatelessWidget {
         selected: active,
         title: title,
         controlAffinity: ListTileControlAffinity.trailing,
+      );
+    }
+
+    if (useCheckmark) {
+      return ListView(
+        padding: AppStyle.edgeInsetsA12,
+        children: [
+          Column(
+            children: [
+              for (int index = 0; index < labels.length; index++) ...[
+                if (index > 0) const SizedBox(height: 4),
+                option(index),
+              ],
+            ],
+          ),
+        ],
       );
     }
 
@@ -83,10 +118,7 @@ class PlayerOptionList extends StatelessWidget {
     return ListView(
       padding: AppStyle.edgeInsetsA12,
       children: [
-        if (useCheckmark)
-          group
-        else
-          RadioGroup<int>(groupValue: selected, onChanged: (value) => onSelected(value ?? 0), child: group),
+        RadioGroup<int>(groupValue: selected, onChanged: (value) => onSelected(value ?? 0), child: group),
       ],
     );
   }

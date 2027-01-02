@@ -3,7 +3,7 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<T?> showCouiDialog<T>(Widget dialog, {bool dismissible = true}) {
-  final dark = Theme.of(Get.context!).brightness == Brightness.dark;
+  final dark = Get.context == null ? false : Theme.of(Get.context!).brightness == Brightness.dark;
   return Get.dialog<T>(
     dismissible ? dialog : PopScope(canPop: false, child: dialog),
     barrierDismissible: dismissible,
@@ -45,7 +45,8 @@ class CouiDialog extends StatelessWidget {
     final phone = size.width < 600 && size.height > size.width;
     final short = size.height < 480 && size.width > size.height;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    // Combine the design margin and the system gesture area only once.
+    // Dialog already adds MediaQuery.viewInsets to insetPadding. Only add
+    // the design margin and system gesture area here, not the keyboard again.
     final insets = MediaQuery.paddingOf(context);
     final bottom = phone && !keyboard ? math.max(32.0, insets.bottom + 10) : insets.bottom + 10;
     return Dialog(
@@ -113,18 +114,20 @@ class CouiDialog extends StatelessWidget {
                   Row(spacing: 8, children: [for (final button in buttons) Expanded(child: button)]),
               ],
             ));
-        // Keep actions within reach on long messages. With a keyboard or many
-        // actions the entire panel can scroll, including the buttons.
-        if (hasExtra || bounds.maxHeight < (stacked ? 260 : 176) || scale > 32) {
-          return SingleChildScrollView(
-              child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [body, footer]));
-        }
+        // Move only the footer when space runs out. Replacing the body's
+        // scroll view on keyboard or window resize loses focus and wheel state.
+        final scrollFooter = hasExtra || bounds.maxHeight < (stacked ? 260 : 176) || scale > 32;
         return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Flexible(child: SingleChildScrollView(child: body)),
-          footer,
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [body, if (scrollFooter) footer],
+              ),
+            ),
+          ),
+          if (!scrollFooter) footer,
         ]);
       }),
     );

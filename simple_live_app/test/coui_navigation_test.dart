@@ -70,6 +70,7 @@ Future<void> openNavigation(WidgetTester tester,
     {Size size = const Size(360, 720),
     Brightness brightness = Brightness.light,
     double bottom = 24,
+    double textScale = 1,
     String? font}) async {
   Get.testMode = true;
   addTearDown(() => Get.reset());
@@ -90,9 +91,19 @@ Future<void> openNavigation(WidgetTester tester,
   await tester.pumpWidget(MaterialApp(
     debugShowCheckedModeBanner: false,
     theme: CouiTheme.build(brightness: brightness, fontFamily: font),
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
     home: const IndexedPage(),
   ));
-  await tester.pumpAndSettle();
+  // Fail fast on a broken layout/animation rather than emit ten minutes of
+  // repeated render errors from the default fake-clock settle timeout.
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 5),
+  );
 }
 
 Finder _nav(String label) => find.descendant(of: find.byType(CouiNavigation), matching: find.text(label));
@@ -122,6 +133,28 @@ void main() {
       final last = find.text(lastLabels[destination.index]);
       expect(last.hitTestable(), findsOneWidget);
       expect(tester.getBottomLeft(last).dy, lessThanOrEqualTo(nav.top));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  for (final bottom in [0.0, 48.0]) {
+    testWidgets('3.5倍字号和底部安全区 $bottom 下增高导航不遮挡末项', (tester) async {
+      await openNavigation(tester, textScale: 3.5, bottom: bottom);
+      await tester.tap(_nav('我的'));
+      await tester.pumpAndSettle();
+      final list = _vertical().first;
+      await tester.scrollUntilVisible(find.text('检查更新'), 250, scrollable: list);
+      await tester.pumpAndSettle();
+      final scroll = tester.state<ScrollableState>(list).position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final nav = tester.getRect(find.byType(CouiNavigation));
+      final last = find.text('检查更新');
+      expect(nav.height, greaterThan(62 + 6 + (bottom < 10 ? 10 : bottom)));
+      expect(last.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(last).dy, lessThanOrEqualTo(nav.top));
+      expect(MediaQuery.textScalerOf(tester.element(last)).scale(16), 56);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });

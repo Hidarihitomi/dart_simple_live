@@ -23,6 +23,10 @@ class CouiNavigation extends StatelessWidget {
     final dark = scheme.brightness == Brightness.dark;
     final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 280);
     final position = items.length == 1 ? 0.0 : 2 * selectedIndex / (items.length - 1) - 1;
+    // Grow with accessibility text instead of clipping the label or reducing the
+    // system text scale. Scaffold measures this height for the body end inset.
+    final labelHeight = MediaQuery.textScalerOf(context).scale(11) * 1.25;
+    final horizontalHeight = (labelHeight + 34).clamp(62.0, double.infinity);
     Widget bar({bool iconsOnly = false}) => DecoratedBox(
           decoration: ShapeDecoration(
             color: dark ? const Color(0xFF262626) : scheme.surface,
@@ -86,11 +90,16 @@ class CouiNavigation extends StatelessWidget {
         minimum: const EdgeInsets.fromLTRB(10, 8, 0, 8),
         child: LayoutBuilder(builder: (context, constraints) {
           final slot = (constraints.maxHeight - 8) / items.length;
-          final height = slot.clamp(40.0, 60.0) * items.length + 8;
+          final itemHeight = slot.clamp(40.0, 60.0);
+          final height = itemHeight * items.length + 8;
           return Center(
               child: SingleChildScrollView(
             clipBehavior: Clip.none,
-            child: SizedBox(width: 64, height: height, child: bar(iconsOnly: slot < 48)),
+            child: SizedBox(
+              width: 64,
+              height: height,
+              child: bar(iconsOnly: slot < 48 || itemHeight < labelHeight + 26),
+            ),
           ));
         }),
       );
@@ -100,8 +109,10 @@ class CouiNavigation extends StatelessWidget {
       minimum: const EdgeInsets.fromLTRB(20, 6, 20, 10),
       child: Center(
         heightFactor: 1,
-        child:
-            ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420), child: SizedBox(height: 62, child: bar())),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SizedBox(height: horizontalHeight, child: bar()),
+        ),
       ),
     );
   }

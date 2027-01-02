@@ -8,17 +8,14 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
-import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_follow_list.dart';
 import 'package:simple_live_app/modules/live_room/player/player_option_list.dart';
 import 'package:simple_live_app/modules/live_room/room_actions.dart';
 import 'package:simple_live_app/modules/settings/appstyle_settings/appstyle_setting_contorller.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
-import 'package:simple_live_app/services/follow_service.dart';
-import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
-import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:window_manager/window_manager.dart';
 
 Widget playerControls(
@@ -454,7 +451,7 @@ Widget buildControls(
 }
 
 Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
-  var padding = MediaQuery.of(videoState.context).padding;
+  final padding = MediaQuery.paddingOf(videoState.context);
   // completed: resizeDanmakuFontSize if clamped is true
   // danmakuFontResize is temp
   var reSize = AppSettingsController.instance.danmakuFontClamped.value
@@ -473,22 +470,23 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
     ),
   );
   return Positioned.fill(
-    top: padding.top,
+    left: padding.left,
+    right: padding.right,
     bottom: padding.bottom,
-    child: Obx(
-      () => Offstage(
+    child: Obx(() {
+      final fullscreen = controller.fullScreenState.value;
+      final top = padding.top + (fullscreen ? AppSettingsController.instance.danmuTopMargin.value : 0.0);
+      return Offstage(
         offstage: !controller.showDanmakuState.value,
         child: Padding(
-          padding: controller.fullScreenState.value
-              ? EdgeInsets.only(
-                  top: AppSettingsController.instance.danmuTopMargin.value,
-                  bottom: AppSettingsController.instance.danmuBottomMargin.value,
-                )
-              : EdgeInsets.zero,
+          padding: EdgeInsets.only(
+            top: top < 8 ? 8 : top,
+            bottom: fullscreen ? AppSettingsController.instance.danmuBottomMargin.value : 0,
+          ),
           child: controller.danmakuView!,
         ),
-      ),
-    ),
+      );
+    }),
   );
 }
 
@@ -589,47 +587,17 @@ void showFollowUser(LiveRoomController controller) {
   }
 
   Utils.showRightDialog(
-    title: "关注列表",
-    width: 400,
+    title: '关注列表',
+    // CouiSidePanel adds the right safe inset outside the requested width.
+    widthBuilder: (context) =>
+        (MediaQuery.sizeOf(context).width * .36 - MediaQuery.paddingOf(context).right).clamp(240.0, 320.0),
     useSystem: true,
-    child: Obx(
-      () => Stack(
-        children: [
-          RefreshIndicator(
-            onRefresh: FollowService.instance.loadData,
-            child: ListView.builder(
-              itemCount: FollowService.instance.liveList.length,
-              itemBuilder: (_, i) {
-                var item = FollowService.instance.liveList[i];
-                return Obx(
-                  () => FollowUserItem(
-                    item: item,
-                    playing: controller.rxSite.value.id == item.siteId && controller.rxRoomId.value == item.roomId,
-                    onTap: () {
-                      Utils.hideRightDialog();
-                      controller.resetRoom(
-                        Sites.allSites[item.siteId]!,
-                        item.roomId,
-                      );
-                    },
-                  ),
-                );
-              },
-            ),
-          ),
-          if (Platform.isLinux || Platform.isWindows || Platform.isMacOS)
-            Positioned(
-              right: 12,
-              bottom: 12,
-              child: Obx(
-                () => DesktopRefreshButton(
-                  refreshing: FollowService.instance.updating.value,
-                  onPressed: FollowService.instance.loadData,
-                ),
-              ),
-            ),
-        ],
-      ),
+    child: PlayerFollowList(
+      isPlaying: (item) => controller.site.id == item.siteId && controller.roomId == item.roomId,
+      onSelected: (site, roomId) {
+        Utils.hideRightDialog();
+        controller.resetRoom(site, roomId);
+      },
     ),
   );
 }

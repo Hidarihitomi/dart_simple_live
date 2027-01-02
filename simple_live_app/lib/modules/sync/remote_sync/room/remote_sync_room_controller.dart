@@ -14,11 +14,16 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/signalr_service.dart';
+import 'package:simple_live_app/services/sync_service.dart';
+import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
 
 class RemoteSyncRoomController extends BaseController {
   final String roomId;
-  final SignalRService signalR = SignalRService();
-  RemoteSyncRoomController(this.roomId) {
+  final SignalRService signalR;
+  bool _disposed = false;
+  bool get _inactive => _disposed || isClosed;
+
+  RemoteSyncRoomController(this.roomId, {SignalRService? signalR}) : signalR = signalR ?? SignalRService() {
     if (roomId.isNotEmpty) {
       currentRoomId.value = roomId;
     }
@@ -41,21 +46,32 @@ class RemoteSyncRoomController extends BaseController {
     super.onInit();
   }
 
-  void connect() async {
+  Future<void> connect() async {
+    if (_inactive) return;
     listenSignalR();
-    await signalR.connect();
-    if (signalR.state == SignalRConnectionState.connected) {
-      if (roomId.isEmpty) {
-        createRoom();
-      } else {
-        joinRoom(roomId);
+    try {
+      await signalR.connect();
+      if (_inactive) return;
+      if (signalR.state == SignalRConnectionState.connected) {
+        if (roomId.isEmpty) {
+          await createRoom();
+        } else {
+          await joinRoom(roomId);
+        }
       }
+    } catch (e) {
+      if (_inactive) return;
+      SmartDialog.showToast("连接失败");
+      Get.back();
+      Log.logPrint(e);
     }
   }
 
-  void createRoom() async {
+  Future<void> createRoom() async {
+    if (_inactive) return;
     try {
       var resp = await signalR.createRoom();
+      if (_inactive) return;
       if (resp.isSuccess) {
         currentRoomId.value = resp.data!;
         _startTimer();
@@ -64,15 +80,22 @@ class RemoteSyncRoomController extends BaseController {
         Get.back();
       }
     } catch (e) {
+      if (_inactive) return;
       SmartDialog.showToast("创建房间失败");
       Get.back();
     }
   }
 
   void _startTimer() {
-    // 倒计时5分钟，自动关闭页面
+    if (_inactive) return;
+    // 倒计时10分钟，自动关闭页面。
+    _timer?.cancel();
     countDown.value = 600;
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_inactive) {
+        timer.cancel();
+        return;
+      }
       countDown--;
       if (countDown <= 0) {
         timer.cancel();
@@ -81,53 +104,60 @@ class RemoteSyncRoomController extends BaseController {
     });
   }
 
-  void joinRoom(String roomId) async {
+  Future<void> joinRoom(String roomId) async {
+    if (_inactive) return;
     try {
       var resp = await signalR.joinRoom(roomId);
+      if (_inactive) return;
       if (!resp.isSuccess) {
         SmartDialog.showToast(resp.message);
         Get.back();
       }
     } catch (e) {
+      if (_inactive) return;
       SmartDialog.showToast("加入房间失败");
       Get.back();
     }
   }
 
   void listenSignalR() {
+    if (_inactive || _roomDestroyedSubscription != null) return;
     _roomDestroyedSubscription = signalR.onRoomDestroyedStream.listen((roomId) {
+      if (_inactive) return;
       SmartDialog.showToast("房间已被销毁");
       Get.back();
     });
     _roomUserUpdatedSubscription = signalR.onRoomUserUpdatedStream.listen(
       (roomUsers) {
+        if (_inactive) return;
         this.roomUsers.assignAll(roomUsers);
       },
     );
     _onFavoriteSubscription = signalR.onFavoriteStream.listen((data) {
+      if (_inactive) return;
       onReceiveFavorite(data.$1, data.$2);
     });
     _onHistorySubscription = signalR.onHistoryStream.listen((data) {
+      if (_inactive) return;
       onReceiveHistory(data.$1, data.$2);
     });
     _onShieldWordSubscription = signalR.onShieldWordStream.listen((data) {
+      if (_inactive) return;
       onReceiveShieldWord(data.$1, data.$2);
     });
     _onBiliAccountSubscription = signalR.onBiliAccountStream.listen((_) {
+      if (_inactive) return;
       SmartDialog.showToast("暂不支持同步哔哩哔哩账号，请在本机登录");
     });
   }
 
-  void onReceiveFavorite(bool overlay, String data) async {
+  Future<void> onReceiveFavorite(bool overlay, String data) async {
     try {
-      var jsonBody = json.decode(data);
+      final users = SyncService.decodeRecords(data, FollowUser.fromJson);
       if (overlay) {
         await DBService.instance.followBox.clear();
       }
-      for (var item in jsonBody) {
-        var user = FollowUser.fromJson(item);
-        await DBService.instance.followBox.put(user.id, user);
-      }
+      await DBService.instance.followBox.putAll({for (final user in users) user.id: user});
       EventBus.instance.emit(Constant.kUpdateFollow, 0);
       SmartDialog.showToast("已同步关注列表");
     } catch (e) {
@@ -136,23 +166,10 @@ class RemoteSyncRoomController extends BaseController {
     }
   }
 
-  void onReceiveHistory(bool overlay, String data) async {
+  Future<void> onReceiveHistory(bool overlay, String data) async {
     try {
-      var jsonBody = json.decode(data);
-      if (overlay) {
-        await DBService.instance.historyBox.clear();
-      }
-      for (var item in jsonBody) {
-        var history = History.fromJson(item);
-        if (DBService.instance.historyBox.containsKey(history.id)) {
-          var old = DBService.instance.historyBox.get(history.id);
-          //如果本地的更新时间比较新，就不更新
-          if (old!.updateTime.isAfter(history.updateTime)) {
-            continue;
-          }
-        }
-        await DBService.instance.addOrUpdateHistory(history);
-      }
+      final histories = SyncService.decodeRecords(data, History.fromJson);
+      await SyncService.receiveHistories(histories, overlay: overlay);
       SmartDialog.showToast('已同步历史记录');
       EventBus.instance.emit(Constant.kUpdateHistory, 0);
     } catch (e) {
@@ -279,8 +296,12 @@ class RemoteSyncRoomController extends BaseController {
   }
 
   void showQRInfo() {
-    Utils.showBottomSheet(
+    showCouiBottomSheet<void>(
+      Get.context!,
       title: '房间信息',
+      // A scannable QR code must fit as a whole, not just be scrollable inside
+      // the default 64%-height list viewport on a short landscape screen.
+      heightFactor: 1,
       wrapContent: true,
       child: Obx(() => SyncQrInfo(data: currentRoomId.value, label: currentRoomId.value)),
     );
@@ -288,6 +309,8 @@ class RemoteSyncRoomController extends BaseController {
 
   @override
   void onClose() {
+    if (_disposed) return;
+    _disposed = true;
     _timer?.cancel();
     _roomDestroyedSubscription?.cancel();
     _roomUserUpdatedSubscription?.cancel();

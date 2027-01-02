@@ -110,6 +110,32 @@ void main() {
   });
   tearDown(() => Get.reset());
 
+  testWidgets('退出全屏保留设置分段', (tester) async {
+    await tester.pumpWidget(GetMaterialApp(home: _Page(room)));
+    await tester.tap(find.text('设置').first);
+    await tester.pumpAndSettle();
+    expect(find.text('聊天区'), findsOneWidget);
+    room.fullScreenState.value = true;
+    await tester.pumpAndSettle();
+    room.fullScreenState.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('聊天区'), findsOneWidget);
+  });
+
+  testWidgets('退出全屏保留手动上翻的聊天位置', (tester) async {
+    room.messages.addAll(List.generate(80, _chat));
+    await tester.pumpWidget(GetMaterialApp(home: _Page(room)));
+    await tester.pumpAndSettle();
+    room.disableAutoScroll.value = true;
+    room.scrollController.jumpTo(240);
+    await tester.pumpAndSettle();
+    room.fullScreenState.value = true;
+    await tester.pumpAndSettle();
+    room.fullScreenState.value = false;
+    await tester.pumpAndSettle();
+    expect(room.scrollController.offset, closeTo(240, 1));
+  });
+
   testWidgets('后台清空屏幕弹幕，重新进入前台时恢复一次', (tester) async {
     final overlay = _Overlay();
     room.danmakuController = overlay;
@@ -192,6 +218,18 @@ void main() {
     ]);
     await tester.pump();
     expect(room.superChats.single.message, '当前留言');
+  });
+
+  testWidgets('开启去重时突发 5000 条聊天，等待队列只保留最新 450 条', (tester) async {
+    AppSettingsController.instance.danmakuMaskEnable.value = true;
+    room.messages.addAll(List.generate(51, _chat));
+    for (var i = 0; i < 5000; i++) {
+      room.onWSMessage(_chat(i));
+    }
+    expect(room.danmakuBuffer.length, 450);
+    expect(room.danmakuBuffer.first.message, '消息4550');
+    expect(room.danmakuBuffer.last.message, '消息4999');
+    expect(room.messages.length, 51);
   });
 
   testWidgets('暂停自动滚动后恢复最新消息时立即收回超量缓存', (tester) async {

@@ -25,6 +25,7 @@ class DanmuShieldPage extends GetView<DanmuShieldController> {
                         decoration: InputDecoration(
                           hintText: '关键词或正则表达式',
                           errorText: controller.inputError.value,
+                          errorMaxLines: 10,
                           suffixIcon: IconButton(
                             tooltip: '添加',
                             onPressed: controller.add,

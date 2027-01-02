@@ -84,6 +84,7 @@ class Utils {
 
   static void showRightDialog({
     required String title,
+    double Function(BuildContext)? widthBuilder,
     Function()? onDismiss,
     required Widget child,
     double width = 320,
@@ -106,7 +107,7 @@ class Utils {
       animationTime: const Duration(milliseconds: 200),
       builder: (context) => CouiSidePanel(
         title: title,
-        width: width,
+        width: widthBuilder?.call(context) ?? width,
         onClose: () => SmartDialog.dismiss(status: SmartStatus.allCustom).then((_) => onDismiss?.call()),
         child: child,
       ),

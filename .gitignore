@@ -9,4 +9,9 @@ CRUSH.md
 build/
 dev-tool.ps1
 *.py
+!/.github/scripts/android_release.py
+!/.github/scripts/test_android_release.py
 simple_live_app/iconfont.yaml
+
+# Local ARM64 build workarounds, caches and unsigned artifacts
+/.buildfix/

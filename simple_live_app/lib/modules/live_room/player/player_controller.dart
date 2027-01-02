@@ -4,6 +4,7 @@ import 'package:auto_orientation_v2/auto_orientation_v2.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:floating/floating.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -209,33 +210,31 @@ mixin PlayerStateMixin on PlayerMixin {
   }
 
   void updateScaleMode() {
-    var boxFit = BoxFit.contain;
-    double? aspectRatio;
-    if (player.state.width != null && player.state.height != null) {
-      aspectRatio = player.state.width! / player.state.height!;
-    }
-
-    if (AppSettingsController.instance.scaleMode.value == 0) {
-      boxFit = BoxFit.contain;
-    } else if (AppSettingsController.instance.scaleMode.value == 1) {
-      boxFit = BoxFit.fill;
-    } else if (AppSettingsController.instance.scaleMode.value == 2) {
-      boxFit = BoxFit.cover;
-    } else if (AppSettingsController.instance.scaleMode.value == 3) {
-      boxFit = BoxFit.contain;
-      aspectRatio = 16 / 9;
-    } else if (AppSettingsController.instance.scaleMode.value == 4) {
-      boxFit = BoxFit.contain;
-      aspectRatio = 4 / 3;
-    } else if (AppSettingsController.instance.scaleMode.value == 5) {
-      boxFit = BoxFit.contain;
-      double aspectByUser = AppSettingsController.instance.aspectByUser.value;
-      aspectRatio = aspectByUser;
-    }
-    // todo: 代码复用
-    globalPlayerKey.currentState?.update(
-      aspectRatio: aspectRatio,
-      fit: boxFit,
+    final notifier = globalPlayerKey.currentState?.videoViewParametersNotifier;
+    if (notifier == null) return;
+    final settings = AppSettingsController.instance;
+    final mode = settings.scaleMode.value;
+    final current = notifier.value;
+    // media_kit 的 update/copyWith 会保留旧比例；显式置空才能继续跟随视频源。
+    notifier.value = VideoViewParameters(
+      width: current.width,
+      height: current.height,
+      fit: switch (mode) {
+        1 => BoxFit.fill,
+        2 => BoxFit.cover,
+        _ => BoxFit.contain,
+      },
+      aspectRatio: switch (mode) {
+        3 => 16 / 9,
+        4 => 4 / 3,
+        5 => settings.aspectByUser.value,
+        _ => null,
+      },
+      fill: current.fill,
+      alignment: current.alignment,
+      filterQuality: current.filterQuality,
+      controls: current.controls,
+      subtitleViewConfiguration: current.subtitleViewConfiguration,
     );
   }
 }
@@ -302,7 +301,39 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   final DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
   final VolumeController volumeController = VolumeController.instance;
   final pip = Floating();
-  StreamSubscription<PiPStatus>? _pipSubscription;
+  final pipActive = false.obs;
+  // 从用户请求到实际退出共用一个标记，超时后旧回调不能影响下一次请求。
+  Object? _pipSession;
+  Timer? _pipEntryTimeout;
+  Timer? _pipProbeTimer;
+  bool _pipDisposed = false;
+  bool _restoreDanmaku = false;
+
+  bool get pipActiveOrPending => _pipSession != null;
+
+  void onPipTransitionChanged() {}
+
+  void _disposePip() {
+    _pipDisposed = true;
+    _finishPip();
+  }
+
+  void _finishPip() {
+    if (_pipSession == null) return;
+    _pipSession = null;
+    _pipEntryTimeout?.cancel();
+    _pipEntryTimeout = null;
+    _pipProbeTimer?.cancel();
+    _pipProbeTimer = null;
+    if (pipActive.value) {
+      pipActive.value = false;
+      if (!_pipDisposed) {
+        if (_restoreDanmaku) showDanmakuState.value = true;
+        danmakuController?.resume();
+      }
+    }
+    if (!_pipDisposed) onPipTransitionChanged();
+  }
 
   /// 初始化一些系统状态
   void initSystem() async {
@@ -319,8 +350,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   /// 释放一些系统状态
   Future resetSystem() async {
-    _pipSubscription?.cancel();
-    //pip.dispose();
+    _disposePip();
     await SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.edgeToEdge,
       overlays: SystemUiOverlay.values,
@@ -339,14 +369,24 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     await WakelockPlus.disable();
   }
 
+  bool _autoFullscreenConsumed = false;
+
+  void resetRoomFullscreen() => _autoFullscreenConsumed = fullScreenState.value;
+
+  // 只阻止恢复视频轨时重新触发自动全屏，不改变用户选择的布局或锁控状态。
+  void suppressAutoFullscreenOnResume() {
+    if (defaultTargetPlatform == TargetPlatform.android) _autoFullscreenConsumed = true;
+  }
+
   /// 进入全屏
   void enterFullScreen() async {
+    _autoFullscreenConsumed = true;
     fullScreenState.value = true;
-    if (Platform.isAndroid || Platform.isIOS) {
-      //全屏
+    // Android 的方向和系统栏由可见的 FullscreenRotation 统一管理。
+    if (Platform.isAndroid) return;
+    if (Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      // Android 的感应方向由全屏组件管理，不按视频比例锁定。
-      if (Platform.isIOS && !isVertical.value) setLandscapeOrientation();
+      if (!isVertical.value) setLandscapeOrientation();
     } else {
       // todo: animation isn't smooth...
       // fix: pip->full->normal bug
@@ -368,10 +408,10 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   void exitFull() async {
     // todo: 还应该关闭所有的dialog
     SmartDialog.dismiss();
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge, overlays: SystemUiOverlay.values);
-      if (Platform.isIOS) setPortraitOrientation();
-    } else {
+      setPortraitOrientation();
+    } else if (!Platform.isAndroid) {
       // 退回原来的大小
       if (windowMaxState.value) await windowManager.maximize();
       if (_lastWindowSize != null) {
@@ -521,49 +561,72 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     }
   }
 
-  /// 开启小窗播放前弹幕状态
-  bool danmakuStateBeforePIP = false;
-
-  Future enablePIP() async {
-    if (!Platform.isAndroid) {
-      return;
-    }
-    if (await pip.isPipAvailable == false) {
-      SmartDialog.showToast("设备不支持小窗播放");
-      return;
-    }
-    danmakuStateBeforePIP = showDanmakuState.value;
-    //关闭并清除弹幕
-    if (AppSettingsController.instance.pipHideDanmu.value && danmakuStateBeforePIP) {
-      showDanmakuState.value = false;
-    }
-    danmakuController?.clear();
-    //关闭控制器
-    showControlsState.value = false;
-
-    //监听事件
-    var width = player.state.width ?? 0;
-    var height = player.state.height ?? 0;
-    Rational ratio = const Rational.landscape();
-    if (height > width) {
-      ratio = const Rational.vertical();
-    } else {
-      ratio = const Rational.landscape();
-    }
-    await pip.enable(
-      ImmediatePiP(
-        aspectRatio: ratio,
-      ),
-    );
-
-    _pipSubscription ??= pip.pipStatusStream.listen((event) {
-      if (event == PiPStatus.disabled) {
-        // 返回前台时恢复弹幕
-        danmakuController?.resume();
-        showDanmakuState.value = danmakuStateBeforePIP;
+  Future<void> enablePIP() async {
+    if (defaultTargetPlatform != TargetPlatform.android || _pipDisposed || pipActiveOrPending) return;
+    final session = Object();
+    _pipSession = session;
+    // 即使平台调用一直未返回，也不能无限期豁免后台暂停。
+    _pipEntryTimeout = Timer(const Duration(seconds: 3), _finishPip);
+    try {
+      final available = await pip.isPipAvailable;
+      if (_pipSession != session) return;
+      if (!available) {
+        _finishPip();
+        SmartDialog.showToast('设备不支持小窗播放');
+        return;
       }
-      Log.w(event.toString());
-    });
+      final state = player.state;
+      final vertical = (state.height ?? 0) > (state.width ?? 0);
+      final status = await pip.enable(ImmediatePiP(
+        aspectRatio: vertical ? const Rational.vertical() : const Rational.landscape(),
+      ));
+      if (_pipSession != session) return;
+      if (status != PiPStatus.enabled) {
+        _finishPip();
+        SmartDialog.showToast('未能开启小窗播放');
+        return;
+      }
+    } on Exception catch (error) {
+      if (_pipSession != session) return;
+      _finishPip();
+      Log.logPrint(error);
+      SmartDialog.showToast('未能开启小窗播放');
+      return;
+    }
+    // 系统受理并不代表已进入；过渡期保留全屏和后台播放意图。
+    onPipTransitionChanged();
+    unawaited(_probePip(session));
+  }
+
+  Future<void> _probePip(Object session) async {
+    if (_pipSession != session) return;
+    final PiPStatus status;
+    try {
+      status = await pip.pipStatus;
+    } on Exception catch (error) {
+      if (_pipSession != session) return;
+      _finishPip();
+      Log.logPrint(error);
+      return;
+    }
+    if (_pipSession != session) return;
+    if (status == PiPStatus.enabled && !pipActive.value) {
+      _pipEntryTimeout?.cancel();
+      _pipEntryTimeout = null;
+      pipActive.value = true;
+      _restoreDanmaku = AppSettingsController.instance.pipHideDanmu.value && showDanmakuState.value;
+      if (_restoreDanmaku) showDanmakuState.value = false;
+      danmakuController?.clear();
+      hideControls();
+      onPipTransitionChanged();
+    } else if (status != PiPStatus.enabled && pipActive.value) {
+      _finishPip();
+      return;
+    }
+    // 上次调用结束后才安排下一次，避免慢通道积压；普通播放不启动任何探测。
+    if (_pipSession != session) return;
+    final interval = pipActive.value ? const Duration(seconds: 1) : const Duration(milliseconds: 150);
+    _pipProbeTimer = Timer(interval, () => _probePip(session));
   }
 }
 mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMixin {
@@ -619,6 +682,7 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
   double _dragRange = 1;
 
   DelayedThrottle? throttle;
+  final _finishingVolumeGestures = <DelayedThrottle>{};
 
   /// 竖向手势开始
   void onVerticalDragStart(DragStartDetails details, Size playerSize) async {
@@ -681,9 +745,12 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
     return (volume / 5).round() * 5;
   }
 
-  Future _realSetVolume(int volume) async {
-    Log.logPrint(volume);
-    volumeController.setVolume(volume / 100);
+  Future<void> _realSetVolume(int volume) async {
+    try {
+      await volumeController.setVolume(volume / 100);
+    } catch (error, stack) {
+      Log.e('设置音量失败：$error', stack);
+    }
   }
 
   void setGestureBrightness(double dy) {
@@ -692,9 +759,30 @@ mixin PlayerGestureControlMixin on PlayerStateMixin, PlayerMixin, PlayerSystemMi
     gestureTipText.value = '亮度 ${(seek * 100).round()}%';
   }
 
-  void onVerticalDragEnd(DragEndDetails details) => cancelVerticalDrag();
+  Future<void> onVerticalDragEnd(DragEndDetails details) async {
+    final gesture = throttle;
+    _resetVerticalDrag();
+    if (gesture == null) return;
+    _finishingVolumeGestures.add(gesture);
+    try {
+      await gesture.flush();
+    } catch (e) {
+      Log.logPrint(e);
+    } finally {
+      _finishingVolumeGestures.remove(gesture);
+    }
+  }
 
   void cancelVerticalDrag() {
+    throttle?.dispose();
+    for (final gesture in _finishingVolumeGestures) {
+      gesture.dispose();
+    }
+    _finishingVolumeGestures.clear();
+    _resetVerticalDrag();
+  }
+
+  void _resetVerticalDrag() {
     throttle = null;
     verticalDragging = false;
     leftVerticalDrag = false;
@@ -732,10 +820,13 @@ class PlayerController extends BaseController
       mediaError(event);
     });
 
-    _playingSubscription = player.stream.playing.listen((event) {
+    _playingSubscription = player.stream.playing.listen((event) async {
       if (event) {
-        WakelockPlus.enable();
+        await WakelockPlus.enable();
         Log.d("Playing");
+      } else {
+        await WakelockPlus.disable();
+        Log.d("Paused");
       }
     });
 
@@ -752,18 +843,11 @@ class PlayerController extends BaseController
         mediaError(event.text);
       }
     });
-    _widthSubscription = player.stream.width.listen((event) {
-      Log.d('width:$event  W:${(player.state.width)}  H:${(player.state.height)}');
-      if (player.state.width == null) {
-        return;
-      } else {
-        // 可获取直播流size时且不为全屏模式时判断是否进入全屏模式
-        final height = player.state.height;
-        if (height != null) isVertical.value = height > player.state.width!;
-        if (AppSettingsController.instance.autoFullScreen.value && !fullScreenState.value) {
-          enterFullScreen();
-        }
-      }
+    _widthSubscription = player.stream.width.listen((width) {
+      if (width == null || width <= 0 || isClosed) return;
+      final height = player.state.height;
+      if (height != null) isVertical.value = height > width;
+      onFirstVideoSize();
     });
     _heightSubscription = player.stream.height.listen((event) {
       Log.d('height:$event  W:${(player.state.width)}  H:${(player.state.height)}');
@@ -774,13 +858,25 @@ class PlayerController extends BaseController
     });
   }
 
+  // 自动全屏只响应新房间首个有效画面，不响应重连、前后台切换或清晰度变化。
+  void onFirstVideoSize() {
+    if (_autoFullscreenConsumed || isClosed) return;
+    _autoFullscreenConsumed = true;
+    if (pipActiveOrPending || fullScreenState.value) return;
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    if (AppSettingsController.instance.autoFullScreen.value) enterFullScreen();
+  }
+
   void disposeStream() {
     _errorSubscription?.cancel();
     _completedSubscription?.cancel();
     _widthSubscription?.cancel();
     _heightSubscription?.cancel();
     _logSubscription?.cancel();
-    _pipSubscription?.cancel();
+    _disposePip();
     _playingSubscription?.cancel();
     _escSubscription?.cancel();
   }
@@ -816,8 +912,16 @@ class PlayerController extends BaseController
     );
   }
 
+  Future<void> _runCleanup(String name, Future<void> Function() cleanup) async {
+    try {
+      await cleanup();
+    } catch (error, stack) {
+      Log.e('$name失败：$error', stack);
+    }
+  }
+
   @override
-  void onClose() async {
+  void onClose() {
     Log.w("播放器关闭");
     if (smallWindowState.value) {
       exitSmallWindow();
@@ -826,10 +930,11 @@ class PlayerController extends BaseController
     hideControlsTimer?.cancel();
     disposeStream();
     disposeDanmakuController();
-    await resetSystem();
+    // 系统通道可能延迟或失败，不能阻塞播放器释放和父类清理。
+    unawaited(_runCleanup('恢复系统设置', resetSystem));
     // todo: https://github.com/media-kit/media-kit/issues/1443
     // only in debug mode
-    await player.dispose();
+    unawaited(_runCleanup('释放播放器', () => player.dispose()));
     super.onClose();
   }
 }

@@ -8,8 +8,6 @@ import 'package:simple_live_app/app/controller/base_controller.dart';
 import 'package:simple_live_app/app/event_bus.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
-import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
-import 'package:simple_live_app/app/utils/dynamic_filter.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/services/follow_service.dart';
@@ -176,33 +174,20 @@ class FollowAppSettingsController extends BaseController {
   }
 
   List<FollowUser> buildAutoCleanPool() {
-    var followList = FollowService.instance.followList;
-    var histories = HistoryService.instance.getHistories();
-    if (histories.isEmpty || followList.isEmpty) return [];
-    // 筛选出历史记录里已关注的
-    final followedIds = followList.map((follow) => follow.id).toSet(); // set性能略优
-    final followedHistories = histories.where((history) => followedIds.contains(history.id)).toList();
-    if (followedHistories.isEmpty) return [];
-
-    List<Condition> conditions = [
-      // Condition('siteId', FilterOperator.equals, Constant.kBiliBili),
-      Condition(
-        'watchDuration',
-        FilterOperator.lessThan,
-        Duration(minutes: minutes.value),
-        comparableValueProvider: (watchDuration) {
-          if (watchDuration is String) {
-            return watchDuration.toDuration();
-          }
-          return null;
-        },
-      ),
-    ];
-    // 根据动态条件筛选出需要清理的 关注id
-    final df = dynamicFilter(followedHistories, conditions, takeLast: takeLast.value);
-    final uidsToClean = df.map((history) => history.id).toSet();
-
-    final autoCleanPool = followList.where((follow) => uidsToClean.contains(follow.id)).toList();
-    return autoCleanPool;
+    final followList = FollowService.instance.followList;
+    if (followList.isEmpty) return [];
+    final followedIds = followList.map((follow) => follow.id).toSet();
+    final threshold = Duration(minutes: minutes.value);
+    final limit = takeLast.value;
+    final candidates = <String>{};
+    // 从最早观看的记录开始。不要经过 toJson：它会把缺失的时长替换成零。
+    for (final history in HistoryService.instance.getHistories().reversed) {
+      if (!followedIds.contains(history.id)) continue;
+      final duration = HistoryService.tryParseWatchDuration(history.watchDuration);
+      if (duration == null || duration >= threshold) continue;
+      candidates.add(history.id);
+      if (limit > 0 && candidates.length >= limit) break;
+    }
+    return followList.where((follow) => candidates.contains(follow.id)).toList();
   }
 }

@@ -152,14 +152,7 @@ class DouyinSite implements LiveSite {
     var hasMore = (result["data"]["data"] as List).length >= 15;
     var items = <LiveRoomItem>[];
     for (var item in result["data"]["data"]) {
-      var roomItem = LiveRoomItem(
-        roomId: item["web_rid"],
-        title: item["room"]["title"].toString(),
-        cover: item["room"]["cover"]["url_list"][0].toString(),
-        userName: item["room"]["owner"]["nickname"].toString(),
-        online: int.tryParse(item["room"]["room_view_stats"]["display_value"].toString()) ?? 0,
-      );
-      items.add(roomItem);
+      items.add(_feedRoom(item['room'], webRid: item['web_rid']));
     }
     return LiveCategoryResult(hasMore: hasMore, items: items);
   }
@@ -186,17 +179,29 @@ class DouyinSite implements LiveSite {
         (more == null || more == true || more.toString() == '1' || more.toString() == 'true');
     var items = <LiveRoomItem>[];
     for (var i in result["data"]) {
-      var item = i['data'];
-      var roomItem = LiveRoomItem(
-        roomId: item["owner"]["web_rid"],
-        title: item["title"].toString(),
-        cover: item["cover"]["url_list"][0].toString(),
-        userName: item["owner"]["nickname"].toString(),
-        online: int.tryParse(item["room_view_stats"]["display_value"].toString()) ?? 0,
-      );
-      items.add(roomItem);
+      items.add(_feedRoom(i['data']));
     }
     return LiveCategoryResult(hasMore: hasMore, items: items);
+  }
+
+  static String _picture(Object? image) {
+    final list = image is Map ? image['url_list'] : null;
+    return list is List ? list.whereType<String>().firstOrNull ?? '' : '';
+  }
+
+  static LiveRoomItem _feedRoom(Map room, {Object? webRid, bool search = false}) {
+    final owner = room['owner'];
+    final id = webRid ?? (owner is Map ? owner['web_rid'] : null);
+    if (id is! int && (id is! String || id.trim().isEmpty)) throw CoreError('抖音直播列表缺少房间号');
+    final stats = room[search ? 'stats' : 'room_view_stats'];
+    final count = stats is Map ? stats[search ? 'total_user' : 'display_value'] : null;
+    return LiveRoomItem(
+      roomId: id.toString(),
+      title: room['title']?.toString() ?? '',
+      cover: _picture(room['cover']),
+      userName: owner is Map ? owner['nickname']?.toString() ?? '' : '',
+      online: int.tryParse(count.toString()) ?? 0,
+    );
   }
 
   @override
@@ -285,17 +290,13 @@ class DouyinSite implements LiveSite {
     final roomId = (room['id_str'] ?? room['id'] ?? '').toString();
     final live = room['status'].toString() == '2';
     final owner = (live ? room['owner'] : anchor) ?? room['owner'] ?? anchor ?? const {};
-    String picture(Object? image) {
-      final list = image is Map ? image['url_list'] : null;
-      return list is List ? list.whereType<String>().firstOrNull ?? '' : '';
-    }
 
     return LiveRoomDetail(
       roomId: webRid,
       title: room['title']?.toString() ?? '',
-      cover: live ? picture(room['cover']) : '',
+      cover: live ? _picture(room['cover']) : '',
       userName: owner['nickname']?.toString() ?? '',
-      userAvatar: picture(owner['avatar_thumb']),
+      userAvatar: _picture(owner['avatar_thumb']),
       online: live ? int.tryParse(room['room_view_stats']?['display_value'].toString() ?? '') ?? 0 : 0,
       status: live,
       url: '$kDefaultReferer/$webRid',
@@ -321,6 +322,43 @@ class DouyinSite implements LiveSite {
     );
   }
 
+  static bool _transientRoomFailure(DioException error) {
+    final reply = error.response;
+    if (reply != null) {
+      if (reply.headers['retry-after'] != null) return false;
+      return const {408, 500, 502, 503, 504}.contains(reply.statusCode);
+    }
+    return const {
+      DioExceptionType.connectionError,
+      DioExceptionType.connectionTimeout,
+      DioExceptionType.receiveTimeout,
+      DioExceptionType.sendTimeout,
+    }.contains(error.type);
+  }
+
+  // 只保留阶段和错误分类，不把请求地址、登录信息或响应正文带到错误详情中。
+  static CoreError _roomFailure(DioException error, String stage) {
+    final code = error.response?.statusCode;
+    final reason = switch (code) {
+      401 || 403 => '需要平台验证或授权',
+      429 => '请求过于频繁，请稍后再试',
+      404 || 410 => '暂不可用，请核对房间号',
+      int n when n >= 300 && n < 400 => '发生跳转，请在抖音确认房间状态',
+      int n when n >= 500 => '服务暂时异常，请稍后刷新',
+      408 => '请求超时，请稍后刷新',
+      null => switch (error.type) {
+          DioExceptionType.connectionTimeout || DioExceptionType.sendTimeout || DioExceptionType.receiveTimeout =>
+            '连接超时，请检查网络后刷新',
+          DioExceptionType.badCertificate => '安全连接验证失败',
+          DioExceptionType.connectionError => '连接失败，请检查网络后刷新',
+          DioExceptionType.cancel => '请求已取消',
+          _ => '读取失败，请稍后刷新',
+        },
+      _ => '请求失败，请稍后刷新',
+    };
+    return CoreError('抖音直播间$stage$reason${code == null ? '' : '（HTTP $code）'}');
+  }
+
   // 网页回退只补齐本次页面下发的访客字段，不替换已登录账号。
   Future<({Map data, String visitor})> _getRoomDataByHtml(String webRid, {CancelToken? cancelToken}) async {
     final version = _accountVersion;
@@ -330,28 +368,40 @@ class DouyinSite implements LiveSite {
     for (final pair in (current['cookie'] as String? ?? '').split(';')) {
       if (pair.contains('=')) cookies[pair.split('=').first.trim()] = pair.trim();
     }
-    final String result;
+    // HEAD 只补齐访客字段；网页不支持预检或预检短暂失败时，仍允许正常 GET。
     try {
-      // 部分公开房间页只支持 GET。HEAD 仅用于补齐访客字段。
-      try {
-        final head = await _platform.head<String>(url, options: Options(headers: current), cancelToken: cancelToken);
-        _visitorFields(head.headers).forEach((key, pair) => cookies.putIfAbsent(key, () => pair));
-      } on DioException catch (error) {
-        if (!const {404, 405, 501}.contains(error.response?.statusCode)) rethrow;
+      final head = await _platform.head<String>(url, options: Options(headers: current), cancelToken: cancelToken);
+      _visitorFields(head.headers).forEach((key, pair) => cookies.putIfAbsent(key, () => pair));
+    } on DioException catch (error) {
+      _checkVersion(version);
+      if (CancelToken.isCancel(error)) rethrow;
+      if (error.response?.headers['retry-after'] != null ||
+          (!const {404, 405, 501}.contains(error.response?.statusCode) && !_transientRoomFailure(error))) {
+        throw _roomFailure(error, '网页预检');
       }
-      _checkVersion(version);
-      if (cookies.isNotEmpty) current['cookie'] = cookies.values.join('; ');
-      final reply = await _platform.get<String>(url, options: Options(headers: current), cancelToken: cancelToken);
-      _checkVersion(version);
-      // 保留同一页面的访客标识，不向弹幕接口发送账号 Cookie。
-      final fields = _visitorFields(reply.headers);
-      cookies.putIfAbsent('ttwid', () => fields['ttwid'] ?? '');
-      result = reply.data ?? '';
-    } on DioException {
-      throw CoreError('暂时无法读取抖音直播间');
     }
-
-    return (data: DouyinRoomPage.parse(result), visitor: cookies['ttwid'] ?? '');
+    if (cookies.isNotEmpty) current['cookie'] = cookies.values.join('; ');
+    final elapsed = Stopwatch()..start();
+    for (var attempt = 0; ; attempt++) {
+      _checkVersion(version);
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+      try {
+        final reply = await _platform.get<String>(url, options: Options(headers: current), cancelToken: cancelToken);
+        _checkVersion(version);
+        // 保留同一页面的访客标识，不向弹幕接口发送账号 Cookie。
+        final fields = _visitorFields(reply.headers);
+        cookies.putIfAbsent('ttwid', () => fields['ttwid'] ?? '');
+        return (data: DouyinRoomPage.parse(reply.data ?? ''), visitor: cookies['ttwid'] ?? '');
+      } on DioException catch (error) {
+        _checkVersion(version);
+        if (CancelToken.isCancel(error)) rethrow;
+        // 仅重试一次快速失败的幂等请求，避免完整超时后再等一轮。
+        if (attempt > 0 || elapsed.elapsed >= const Duration(seconds: 5) || !_transientRoomFailure(error)) {
+          throw _roomFailure(error, '网页');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
+    }
   }
 
   /// 通过webRid获取直播间Web信息
@@ -380,7 +430,10 @@ class DouyinSite implements LiveSite {
       return data;
     } on DioException catch (error) {
       final status = error.response?.statusCode;
-      if (status != null && status >= 300 && status < 500) throw CoreError('抖音直播间暂不可访问');
+      if (CancelToken.isCancel(error) || error.type == DioExceptionType.badCertificate ||
+          error.response?.headers['retry-after'] != null || (status != null && status >= 300 && status < 500)) {
+        throw _roomFailure(error, '接口');
+      }
       rethrow;
     }
   }
@@ -500,14 +553,7 @@ class DouyinSite implements LiveSite {
     var items = <LiveRoomItem>[];
     for (var item in result["data"] ?? []) {
       var itemData = json.decode(item["lives"]["rawdata"].toString());
-      var roomItem = LiveRoomItem(
-        roomId: itemData["owner"]["web_rid"].toString(),
-        title: itemData["title"].toString(),
-        cover: itemData["cover"]["url_list"][0].toString(),
-        userName: itemData["owner"]["nickname"].toString(),
-        online: int.tryParse(itemData["stats"]["total_user"].toString()) ?? 0,
-      );
-      items.add(roomItem);
+      items.add(_feedRoom(itemData, search: true));
     }
     final more = result['has_more'];
     final hasMore = more == null ? items.length >= 10 : more == true || more.toString() == '1';

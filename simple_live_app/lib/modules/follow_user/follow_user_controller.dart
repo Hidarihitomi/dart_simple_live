@@ -14,6 +14,7 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/widgets/coui/coui_bottom_sheet.dart';
 
 class FollowUserController extends BasePageController<FollowUser> {
   StreamSubscription<dynamic>? onUpdatedIndexedStream;
@@ -69,9 +70,23 @@ class FollowUserController extends BasePageController<FollowUser> {
 
   @override
   Future refreshData() async {
-    await FollowService.instance.loadData();
-    updateTagList();
-    await super.refreshData();
+    if (isClosed || loadding) return;
+    // Service refresh starts before BasePageController's request guard.
+    loadding = true;
+    pageLoadding.value = list.isEmpty;
+    try {
+      await FollowService.instance.loadData();
+      if (isClosed) return;
+      updateTagList();
+      await super.refreshData();
+    } catch (error) {
+      if (!isClosed) handleError(error, showPageError: list.isEmpty);
+    } finally {
+      if (!isClosed) {
+        loadding = false;
+        pageLoadding.value = false;
+      }
+    }
   }
 
   @override
@@ -119,9 +134,7 @@ class FollowUserController extends BasePageController<FollowUser> {
     if (res != null) {
       sortMethod.value = res;
       AppSettingsController.instance.setFollowSortMethod(sortMethod.value);
-      if (filterMode.value.tag == "未开播" || filterMode.value.tag == "全部" || filterMode.value.tag == "直播中") {
-        FollowService.instance.liveListSort();
-      }
+      FollowService.instance.liveListSort();
       filterData();
     }
   }
@@ -225,14 +238,11 @@ class FollowUserController extends BasePageController<FollowUser> {
       final context = initialKey.currentContext;
       if (context != null) Scrollable.ensureVisible(context, alignment: .5);
     });
-    final result = await Utils.showBottomSheet<FollowUserTag>(
+    final result = await showCouiBottomSheet<FollowUserTag>(
+      Get.context!,
       title: '设置标签',
-      child: LayoutBuilder(builder: (context, constraints) {
-        if (constraints.maxHeight < 112) {
-          return SingleChildScrollView(child: Column(children: [choices, actions]));
-        }
-        return Column(children: [Expanded(child: SingleChildScrollView(child: choices)), actions]);
-      }),
+      footer: actions,
+      child: SingleChildScrollView(child: choices),
     );
     if (result != null && !isClosed && result.tag != follow.tag) setFollowTag(follow, result);
   }

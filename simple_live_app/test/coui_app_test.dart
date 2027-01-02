@@ -32,50 +32,53 @@ class _Storage extends LocalStorageService {
 }
 
 void main() {
-  testWidgets('从我的打开外观设置，切换模式和主题色立即生效且不重置路由', (tester) async {
-    Get.testMode = true;
-    addTearDown(() => Get.reset());
-    final storage = _Storage();
-    Get.put<LocalStorageService>(storage);
-    Get.put<AppSettingsController>(_Settings());
-    final style = Get.put(AppStyleSettingController());
-    final font = FontModel(id: 'default', name: '默认字体', files: [], desc: '', official: '');
-    style.fontMap[font] = font.name;
-    style.curFontModel.value = font;
-    Utils.packageInfo =
-        PackageInfo(appName: 'Slive', packageName: 'com.slotsun.slive', version: '1.8.15', buildNumber: '10815');
-    tester.platformDispatcher.textScaleFactorTestValue = 1.25;
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(const MyApp());
-    await tester.pumpAndSettle();
-    expect(find.byType(MinePage), findsOneWidget);
-    expect(Theme.of(tester.element(find.byType(MinePage))).brightness, Brightness.dark);
-    final mineContext = tester.element(find.byType(MinePage));
-    expect(MediaQuery.textScalerOf(mineContext).scale(16), 20);
-    Brightness? navIcons() => tester
-        .widgetList<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>))
-        .first
-        .value
-        .systemNavigationBarIconBrightness;
-    expect(navIcons(), Brightness.light);
-    await tester.ensureVisible(find.text('外观设置'));
-    await tester.tap(find.text('外观设置'));
-    await tester.pumpAndSettle();
-    ThemeData current() => Theme.of(tester.element(find.byType(AppStyleSettingPage)));
-    expect(current().brightness, Brightness.dark);
-    await tester.tap(find.text('浅色模式'));
-    await tester.pumpAndSettle();
-    expect(storage.values[LocalStorageService.kThemeMode], ThemeMode.light.index);
-    expect(current().brightness, Brightness.light);
-    expect(navIcons(), Brightness.dark);
-    final previous = current().colorScheme.primary;
-    style.setStyleColor(0xff26a69a);
-    await tester.pumpAndSettle();
-    expect(storage.values[LocalStorageService.kStyleColor], 0xff26a69a);
-    expect(current().colorScheme.primary, isNot(previous));
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-    expect(Theme.of(tester.element(find.byType(MinePage))).brightness, Brightness.light);
-    await tester.pumpWidget(const SizedBox());
-  });
+  for (final textScale in [1.25, 2.0]) {
+    testWidgets('系统字体 $textScale 倍时从我的打开外观设置，切换模式和主题色不重置路由', (tester) async {
+      Get.testMode = true;
+      addTearDown(() => Get.reset());
+      final storage = _Storage();
+      Get.put<LocalStorageService>(storage);
+      Get.put<AppSettingsController>(_Settings());
+      final style = Get.put(AppStyleSettingController());
+      final font = FontModel(id: 'default', name: '默认字体', files: [], desc: '', official: '');
+      style.fontMap[font] = font.name;
+      style.curFontModel.value = font;
+      Utils.packageInfo =
+          PackageInfo(appName: 'Slive', packageName: 'com.slotsun.slive', version: '1.8.15', buildNumber: '10815');
+      tester.platformDispatcher.textScaleFactorTestValue = textScale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(const MyApp());
+      await tester.pumpAndSettle();
+      expect(find.byType(MinePage), findsOneWidget);
+      expect(Theme.of(tester.element(find.byType(MinePage))).brightness, Brightness.dark);
+      final mineContext = tester.element(find.byType(MinePage));
+      expect(MediaQuery.textScalerOf(mineContext).scale(16), 16 * textScale);
+      Brightness? navIcons() => tester
+          .widgetList<AnnotatedRegion<SystemUiOverlayStyle>>(find.byType(AnnotatedRegion<SystemUiOverlayStyle>))
+          .first
+          .value
+          .systemNavigationBarIconBrightness;
+      expect(navIcons(), Brightness.light);
+      await tester.ensureVisible(find.text('外观设置'));
+      await tester.tap(find.text('外观设置'));
+      await tester.pumpAndSettle();
+      ThemeData current() => Theme.of(tester.element(find.byType(AppStyleSettingPage)));
+      expect(MediaQuery.textScalerOf(tester.element(find.byType(AppStyleSettingPage))).scale(16), 16 * textScale);
+      expect(current().brightness, Brightness.dark);
+      await tester.tap(find.text('浅色模式'));
+      await tester.pumpAndSettle();
+      expect(storage.values[LocalStorageService.kThemeMode], ThemeMode.light.index);
+      expect(current().brightness, Brightness.light);
+      expect(navIcons(), Brightness.dark);
+      final previous = current().colorScheme.primary;
+      style.setStyleColor(0xff26a69a);
+      await tester.pumpAndSettle();
+      expect(storage.values[LocalStorageService.kStyleColor], 0xff26a69a);
+      expect(current().colorScheme.primary, isNot(previous));
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(Theme.of(tester.element(find.byType(MinePage))).brightness, Brightness.light);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 }

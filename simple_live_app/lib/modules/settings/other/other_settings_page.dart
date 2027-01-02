@@ -202,16 +202,23 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               ],
             ),
           ),
-          SettingsHeading(
-            '日志列表',
-            trailing: TextButton.icon(
-              onPressed: () {
-                controller.cleanLog();
-              },
-              label: const Text("清空日志"),
-              icon: const Icon(Icons.clear_all),
-            ),
-          ),
+          LayoutBuilder(builder: (context, constraints) {
+            final compact = constraints.maxWidth < 96 + 8 * MediaQuery.textScalerOf(context).scale(14);
+            return SettingsHeading(
+              '日志列表',
+              trailing: compact
+                  ? IconButton(
+                      tooltip: '清空日志',
+                      onPressed: controller.cleanLog,
+                      icon: const Icon(Icons.clear_all),
+                    )
+                  : TextButton.icon(
+                      onPressed: controller.cleanLog,
+                      label: const Text('清空日志'),
+                      icon: const Icon(Icons.clear_all),
+                    ),
+            );
+          }),
           SettingsCard(
             child: SizedBox(
               height: 300,

@@ -70,6 +70,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final vertical in [false, true]) {
+    testWidgets('大字号导航不溢出且保留全部入口（vertical=$vertical）', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = vertical ? const Size(720, 320) : const Size(320, 720);
+      addTearDown(tester.view.reset);
+      final history = <int>[];
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(3.5)),
+          child: child!,
+        ),
+        home: Builder(builder: (context) {
+          final navigation = CouiNavigation(
+            vertical: vertical,
+            items: Constant.allHomePages.values.toList(),
+            selectedIndex: 0,
+            onSelected: history.add,
+          );
+          return Scaffold(
+            body: Row(children: [if (vertical) navigation, const Expanded(child: SizedBox())]),
+            bottomNavigationBar: vertical ? null : navigation,
+          );
+        }),
+      ));
+      expect(find.byType(InkWell).hitTestable(), findsNWidgets(4));
+      expect(MediaQuery.textScalerOf(tester.element(find.byType(CouiNavigation))).scale(11), 38.5);
+      if (vertical) {
+        expect(find.byTooltip('我的'), findsOneWidget);
+        await tester.tap(find.byTooltip('我的'));
+      } else {
+        expect(tester.getSize(find.byType(CouiNavigation)).height, greaterThan(72));
+        await tester.tap(find.text('我的'));
+      }
+      await tester.pumpAndSettle();
+      expect(history, [3]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   test('动态色和自选色在深浅模式下均保留中性页面和卡片层次', () {
     for (final brightness in Brightness.values) {
       final palette = ColorScheme.fromSeed(seedColor: Colors.amber, brightness: brightness);
@@ -109,7 +148,35 @@ void main() {
     expect(tester.getSize(options).width, 280);
     expect(MediaQuery.sizeOf(tester.element(options)).width, 800);
     expect(MediaQuery.paddingOf(tester.element(options)).right, 0);
+    expect(tester.getTopRight(options).dx, 800 - 32);
     await tester.tap(find.byType(BackButton));
     expect(closed, isTrue);
+  });
+
+  testWidgets('窄窗口侧栏宽度不侵入左右挖孔，安全区只消费一次', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(260, 600);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(size: Size(260, 600), padding: EdgeInsets.only(left: 20, right: 32)),
+        child: Align(
+          alignment: Alignment.topRight,
+          child: CouiSidePanel(
+            title: '选择线路',
+            width: 280,
+            onClose: () {},
+            child: const SizedBox.expand(key: ValueKey('narrow-options')),
+          ),
+        ),
+      ),
+    ));
+    final options = find.byKey(const ValueKey('narrow-options'));
+    expect(tester.getSize(options).width, 208);
+    expect(tester.getTopLeft(options).dx, 20);
+    expect(tester.getTopRight(options).dx, 228);
+    expect(MediaQuery.sizeOf(tester.element(options)), const Size(260, 600));
+    expect(MediaQuery.paddingOf(tester.element(options)).right, 0);
+    expect(tester.takeException(), isNull);
   });
 }

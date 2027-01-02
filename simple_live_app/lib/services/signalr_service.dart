@@ -12,6 +12,14 @@ enum SignalRConnectionState {
 }
 
 class SignalRService {
+  SignalRService({HubConnection Function()? connectionFactory})
+      : _connectionFactory = connectionFactory ?? (() => HubConnectionBuilder().withUrl(kUrl).build());
+
+  final HubConnection Function() _connectionFactory;
+  bool _disposed = false;
+  Future<void>? _connectFuture;
+  Future<void>? _disposeFuture;
+
   static const String kUrl = "https://sync1.nsapps.cn/sync";
 
   SignalRConnectionState state = SignalRConnectionState.connecting;
@@ -38,53 +46,93 @@ class SignalRService {
   Stream<List<RoomUser>> get onRoomUserUpdatedStream => _onRoomUserUpdatedStreamController.stream;
 
   HubConnection? hubConnection;
-  Future<void> connect() async {
-    hubConnection = HubConnectionBuilder().withUrl(kUrl).build();
-    hubConnection!.onclose(({Exception? error}) {
+  bool _isCurrent(HubConnection connection) => !_disposed && identical(hubConnection, connection);
+
+  Future<void> connect() {
+    if (_disposed) return Future.value();
+    return _connectFuture ??= _connect();
+  }
+
+  Future<void> _connect() async {
+    final connection = _connectionFactory();
+    hubConnection = connection;
+    connection.onclose(({Exception? error}) {
+      if (!_isCurrent(connection)) return;
+      _connectFuture = null;
       state = SignalRConnectionState.disconnected;
       _stateStreamController.add(state);
     });
-    hubConnection!.onreconnected(({String? connectionId}) {
+    connection.onreconnected(({String? connectionId}) {
+      if (!_isCurrent(connection)) return;
       Log.d("reconnected: $connectionId");
       state = SignalRConnectionState.connected;
       _stateStreamController.add(state);
     });
-    await hubConnection!.start();
+    _listen(connection);
+    try {
+      await connection.start();
+    } catch (_) {
+      if (!_isCurrent(connection)) {
+        await _safeStop(connection);
+        return;
+      }
+      _connectFuture = null;
+      state = SignalRConnectionState.disconnected;
+      _stateStreamController.add(state);
+      rethrow;
+    }
+    if (!_isCurrent(connection)) {
+      // stop() can finish before an in-flight start(); stop again afterwards.
+      await _safeStop(connection);
+      return;
+    }
     state = SignalRConnectionState.connected;
     _stateStreamController.add(state);
-    _listen();
   }
 
-  void _listen() {
-    hubConnection?.on("onFavoriteReceived", (args) {
-      _onFavoriteStreamController.add((args![0] as bool, args[1] as String));
+  void _listen(HubConnection connection) {
+    void listenPair(String name, void Function(bool, String) emit) {
+      connection.on(name, (args) {
+        if (!_isCurrent(connection)) return;
+        if (args == null || args.length < 2 || args[0] is! bool || args[1] is! String) return;
+        emit(args[0] as bool, args[1] as String);
+      });
+    }
+
+    listenPair('onFavoriteReceived', (ok, value) => _onFavoriteStreamController.add((ok, value)));
+    listenPair('onHistoryReceived', (ok, value) => _onHistoryStreamController.add((ok, value)));
+    listenPair('onShieldWordReceived', (ok, value) => _onShieldWordStreamController.add((ok, value)));
+    listenPair('onBiliAccountReceived', (ok, value) => _onBiliAccountStreamController.add((ok, value)));
+    connection.on("onRoomDestroyed", (args) {
+      if (!_isCurrent(connection) || args == null || args.isEmpty) return;
+      _onRoomDestroyedStreamController.add(args.first.toString());
     });
-    hubConnection?.on("onHistoryReceived", (args) {
-      _onHistoryStreamController.add((args![0] as bool, args[1] as String));
-    });
-    hubConnection?.on("onShieldWordReceived", (args) {
-      _onShieldWordStreamController.add((args![0] as bool, args[1] as String));
-    });
-    hubConnection?.on("onBiliAccountReceived", (args) {
-      _onBiliAccountStreamController.add((args![0] as bool, args[1] as String));
-    });
-    hubConnection?.on("onRoomDestroyed", (args) {
-      _onRoomDestroyedStreamController.add(args![0].toString());
-    });
-    hubConnection?.on("onUserUpdated", (args) {
-      var list = (args![0] as List).map((e) => RoomUser.fromObject(e)).toList();
+    connection.on("onUserUpdated", (args) {
+      if (!_isCurrent(connection) || args == null || args.isEmpty || args.first is! List) return;
+      final list = (args.first as List).map((e) => RoomUser.fromObject(e)).toList();
       _onRoomUserUpdatedStreamController.add(list);
     });
   }
 
+  Future<void> _safeStop(HubConnection? connection) async {
+    try {
+      await connection?.stop();
+    } catch (e) {
+      Log.logPrint(e);
+    }
+  }
+
   Future<void> disconnect() async {
-    await hubConnection?.stop();
+    final connection = hubConnection;
+    hubConnection = null;
+    _connectFuture = null;
     state = SignalRConnectionState.disconnected;
-    _stateStreamController.add(state);
+    if (!_disposed) _stateStreamController.add(state);
+    await _safeStop(connection);
   }
 
   Future<Resp<String>> createRoom() async {
-    if (state != SignalRConnectionState.connected) {
+    if (_disposed || state != SignalRConnectionState.connected || hubConnection == null) {
       throw Exception("not connected");
     }
     String app = "Slive";
@@ -95,7 +143,7 @@ class SignalRService {
   }
 
   Future<Resp> joinRoom(String roomId) async {
-    if (state != SignalRConnectionState.connected) {
+    if (_disposed || state != SignalRConnectionState.connected || hubConnection == null) {
       throw Exception("not connected");
     }
     String app = "Simple Live";
@@ -111,23 +159,40 @@ class SignalRService {
     required bool overlay,
     required String content,
   }) async {
-    if (state != SignalRConnectionState.connected) {
+    if (_disposed || state != SignalRConnectionState.connected || hubConnection == null) {
       throw Exception("not connected");
     }
     var resp = await hubConnection?.invoke(action, args: [roomName, overlay, content]);
     return Resp.fromObject(resp);
   }
 
-  void dispose() {
-    _stateStreamController.close();
-    _onFavoriteStreamController.close();
-    _onHistoryStreamController.close();
-    _onShieldWordStreamController.close();
-    _onBiliAccountStreamController.close();
-    _onRoomDestroyedStreamController.close();
-    _onRoomUserUpdatedStreamController.close();
+  Future<void> dispose() {
+    if (_disposeFuture != null) return _disposeFuture!;
+    // Invalidate callbacks synchronously, before stop() can invoke onclose.
+    _disposed = true;
+    final connection = hubConnection;
+    hubConnection = null;
+    state = SignalRConnectionState.disconnected;
+    final connecting = _connectFuture;
+    _disposeFuture = _release(connection, connecting);
+    return _disposeFuture!;
+  }
 
-    hubConnection?.stop();
+  Future<void> _release(HubConnection? connection, Future<void>? connecting) async {
+    // Do not await broadcast close: a paused subscriber must not block cleanup.
+    unawaited(_stateStreamController.close());
+    unawaited(_onFavoriteStreamController.close());
+    unawaited(_onHistoryStreamController.close());
+    unawaited(_onShieldWordStreamController.close());
+    unawaited(_onBiliAccountStreamController.close());
+    unawaited(_onRoomDestroyedStreamController.close());
+    unawaited(_onRoomUserUpdatedStreamController.close());
+    await _safeStop(connection);
+    try {
+      await connecting;
+    } catch (e) {
+      Log.logPrint(e);
+    }
   }
 }
 

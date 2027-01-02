@@ -40,6 +40,7 @@ class _Storage extends LocalStorageService {
 class _HistoryDb extends DBService {
   final histories = <String, History>{};
   int saves = 0;
+  bool failFirstSave = false;
 
   @override
   History? getHistory(String id) => histories[id];
@@ -47,6 +48,7 @@ class _HistoryDb extends DBService {
   @override
   Future<void> addOrUpdateHistory(History history) async {
     saves++;
+    if (failFirstSave && saves == 1) throw StateError('模拟首次保存失败');
     histories[history.id] = history;
   }
 }
@@ -183,5 +185,43 @@ void main() {
     service.stop();
     expect(first.duration.inSeconds, 13);
     expect(second.duration.inSeconds, 6);
+  });
+
+  testWidgets('首次写入失败不阻断当前房间退出保存和后续房间保存', (tester) async {
+    final db = _HistoryDb()..failFirstSave = true;
+    Get.put<DBService>(db);
+    addTearDown(() => Get.reset());
+    final stopwatch = _Stopwatch();
+    final service = HistoryService(stopwatch: stopwatch);
+    service.start(_history('1'));
+    await tester.pump();
+    expect(db.histories, isEmpty);
+    stopwatch.elapsed = const Duration(seconds: 13);
+    service.start(_history('2'));
+    stopwatch.elapsed = const Duration(seconds: 6);
+    service.stop();
+    await tester.pump();
+    expect(db.saves, 4);
+    expect(db.histories['1']!.duration.inSeconds, 13);
+    expect(db.histories['2']!.duration.inSeconds, 6);
+  });
+
+  testWidgets('写入尚未开始就切回首个房间，仍接续上次退出时长', (tester) async {
+    final db = _HistoryDb();
+    Get.put<DBService>(db);
+    addTearDown(() => Get.reset());
+    final stopwatch = _Stopwatch();
+    final service = HistoryService(stopwatch: stopwatch);
+    service.start(_history('1'));
+    stopwatch.elapsed = const Duration(seconds: 13);
+    service.start(_history('2'));
+    stopwatch.elapsed = const Duration(seconds: 6);
+    service.reset('1');
+    stopwatch.elapsed = const Duration(seconds: 4);
+    service.stop();
+    await tester.pump();
+    expect(db.histories['1']!.duration.inSeconds, 17);
+    expect(db.histories['1']!.syncDuration, 17);
+    expect(db.histories['2']!.duration.inSeconds, 6);
   });
 }

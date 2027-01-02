@@ -93,6 +93,25 @@ Future<T> _run<T>(WidgetTester tester, Future<T> pending) async {
 }
 
 void main() {
+  testWidgets('连接和重连只保留最新状态，不误删同文案聊天和轮播通知', (tester) async {
+    Get.testMode = true;
+    addTearDown(() => Get.reset());
+    Get.put<AppSettingsController>(_Settings());
+    final room = _Room();
+    room.addSysMsg('开始连接弹幕服务器', connectionStatus: true);
+    final chat = LiveMessage(type: LiveMessageType.chat, userName: '用户', message: '开始连接弹幕服务器', color: LiveMessageColor.white);
+    room.messages.add(chat);
+    room.addSysMsg('正在轮播录像');
+    room.onWSReady();
+    room.onWSClose('断线');
+    expect(room.messages.last.message, '断线');
+    room.onWSReady();
+    room.onWSReady();
+    expect(room.messages.first, same(chat));
+    expect(room.messages.map((m) => m.message), ['开始连接弹幕服务器', '正在轮播录像', '弹幕服务器连接正常']);
+    await tester.pump();
+  });
+
   testWidgets('抖音访客网页只传递本场次的访客标识，收到首批后更新聊天、屏幕弹幕和在线人数', (tester) async {
     Get.testMode = true;
     addTearDown(() => Get.reset());

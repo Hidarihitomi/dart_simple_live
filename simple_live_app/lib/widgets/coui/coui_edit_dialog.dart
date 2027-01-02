@@ -61,6 +61,8 @@ class _CouiEditDialogState extends State<CouiEditDialog> {
   }
 
   void _submit() {
+    // The IME can still deliver Done during the route's closing transition.
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     if (!_form.currentState!.validate()) return;
     Navigator.of(context)
         .pop(<String, String>{for (int i = 0; i < _fields.length; i++) widget.items[i].key: _fields[i].text});

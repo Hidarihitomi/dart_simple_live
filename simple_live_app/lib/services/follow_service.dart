@@ -16,7 +16,6 @@ import 'package:simple_live_app/app/event_bus.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
-import 'package:simple_live_app/app/utils/extensions/duration_2_str_utils.dart';
 import 'package:simple_live_app/app/utils/dynamic_sort.dart';
 import 'package:simple_live_app/app/utils/extensions/string_normalizer.dart';
 import 'package:simple_live_app/models/db/follow_snapshot.dart';
@@ -24,6 +23,7 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/follow_user/follow_text_dialog.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/history_service.dart';
 import 'package:simple_live_app/widgets/coui/coui_dialog.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:synchronized/synchronized.dart';
@@ -78,7 +78,7 @@ class FollowService extends GetxService {
       if (data is ({String room, int seconds})) {
         updateFollowHistory(data.room, data.seconds);
       } else {
-        loadData(updateStatus: false);
+        reloadFromDatabase();
       }
     });
     await initFollowList();
@@ -187,7 +187,7 @@ class FollowService extends GetxService {
     await addFollow(item);
   }
 
-  void filterDataByTag(FollowUserTag tag,{bool hideOffline = false}) {
+  void filterDataByTag(FollowUserTag tag, {bool hideOffline = false}) {
     // 清空curTagFollowList
     curTagFollowList.clear();
     if (tag.tag == "全部") {
@@ -196,7 +196,8 @@ class FollowService extends GetxService {
       curTagFollowList.assignAll(liveList);
     } else if (tag.tag == "未开播") {
       curTagFollowList.assignAll(notLiveList);
-    }else{ // tags from user
+    } else {
+      // tags from user
       // 用一个新的列表来存储需要删除的 userId
       List<String> toRemove = [];
       for (var id in tag.userId) {
@@ -233,16 +234,15 @@ class FollowService extends GetxService {
     DBService.instance.updateFollowTag(newTag);
   }
 
+  // 写入、校准都从当前显示名生成检索拼音，不依赖可能为空或过期的旧索引。
+  String _romanName(FollowUser follow) {
+    final remark = follow.remark;
+    return PinyinHelper.getShortPinyin(remark != null && remark.isNotEmpty ? remark : follow.userName).normalize();
+  }
+
   // 添加关注
   Future<void> addFollow(FollowUser follow) async {
-    // follow变动过程中romanName统一变化
-    String romanName = "";
-    if (follow.remark != null && follow.remark!.isNotEmpty) {
-      romanName = PinyinHelper.getShortPinyin(follow.romanName!);
-    } else {
-      romanName = PinyinHelper.getShortPinyin(follow.userName);
-    }
-    follow.romanName = romanName.normalize();
+    follow.romanName = _romanName(follow);
     // 重新关注时清除墓碑标记
     follow.deleted = false;
     follow.updateTime = 0;
@@ -692,15 +692,29 @@ class FollowService extends GetxService {
     return jsonEncode(data);
   }
 
-  Future inputJson(String content) async {
-    var data = jsonDecode(content);
-
-    for (var item in data) {
-      var follow = FollowUser.fromJson(item);
-      await DBService.instance.addFollow(follow);
+  Future<void> inputJson(String content) async {
+    // 全部解析成功再写入，避免某一行格式错误时前面的关注已经被覆盖。
+    final data = jsonDecode(content) as List;
+    final follows = <String, FollowUser>{};
+    for (final item in data) {
+      final follow = FollowUser.fromJson(item);
+      follows[follow.id] = follow;
     }
-
+    await DBService.instance.followBox.putAll(follows);
     await followUserAllDataCheck();
+
+    reloadFromDatabase();
+  }
+
+  /// Reload persisted follows/tags without applying a stale snapshot or starting
+  /// another status request. In-flight requests only retain the old objects;
+  /// their completion must never reassign an old list over synchronized data.
+  void reloadFromDatabase() {
+    _snap = false;
+    followList.assignAll(DBService.instance.getFollowList());
+    getAllTagList();
+    _buildDormantList();
+    filterData();
   }
 
   // 数据校对
@@ -721,19 +735,12 @@ class FollowService extends GetxService {
     };
 
     for (FollowUser follow in followUserListTemp) {
-      // 手动添加罗马音
-      if (follow.remark != null && follow.remark!.isNotEmpty) {
-        var roman = PinyinHelper.getShortPinyin(follow.remark!).normalize();
-        follow.romanName = roman;
-      } else {
-        follow.romanName = PinyinHelper.getShortPinyin(follow.userName).normalize();
-      }
+      follow.romanName = _romanName(follow);
       // 手动同步 watchDurationSec
       var historyItem = historyListTemp.where((history) => follow.id == history.id).firstOrNull;
-      // 用户可能存在删除历史记录可能
-      if (historyItem != null) {
-        follow.watchDurationSec = historyItem.watchDuration?.toDuration().inSeconds ?? 0;
-      }
+      // 历史被删除或时长损坏时保留关注已有的累计值。
+      final duration = HistoryService.tryParseWatchDuration(historyItem?.watchDuration);
+      if (duration != null) follow.watchDurationSec = duration.inSeconds;
       await DBService.instance.addFollow(follow);
     }
     Log.i("transfer follow.name to roman is down!");

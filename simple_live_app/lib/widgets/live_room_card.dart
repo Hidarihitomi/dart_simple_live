@@ -51,19 +51,30 @@ class LiveRoomCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            if (tag?.isNotEmpty == true) ...[
+                            if (tag?.isNotEmpty == true && tag != '全部') ...[
                               const Icon(Remix.price_tag_3_line, size: 13, color: Colors.white),
                               const SizedBox(width: 3),
                               Expanded(child: Text(tag!)),
                               const SizedBox(width: 4),
-                            ] else
-                              const Spacer(),
-                            if (status == null) ...[
-                              const Icon(Icons.visibility_outlined, size: 14, color: Colors.white),
-                              const SizedBox(width: 4),
                             ],
-                            Text(status ?? Utils.onlineToString(item.online)),
+                            Flexible(
+                              flex: 2,
+                              child: DecoratedBox(
+                                decoration: const ShapeDecoration(color: Color(0x88000000), shape: StadiumBorder()),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                    if (status == null) ...[
+                                      const Icon(Icons.visibility_outlined, size: 13, color: Colors.white),
+                                      const SizedBox(width: 3),
+                                    ],
+                                    Flexible(child: Text(status ?? Utils.onlineToString(item.online))),
+                                  ]),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -81,8 +92,8 @@ class LiveRoomCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          item.title.isEmpty ? item.userName : item.title,
-                          maxLines: 1,
+                          item.title.trim().isEmpty ? item.userName : item.title.trim(),
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                         ),
