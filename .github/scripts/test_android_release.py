@@ -32,7 +32,8 @@ def make_asset(asset_id, name, data):
 class FakeGitHub:
     """Minimal REST state machine, including failures before/after a real write."""
 
-    def __init__(self):
+    def __init__(self, normalize_rename_metadata=False):
+        self.normalize_rename_metadata = normalize_rename_metadata
         self.release = {'id': 15, 'tag_name': '1.8.15', 'draft': False, 'prerelease': False,
                         'target_commitish': 'main', 'body': 'Original release notes',
                         'html_url': 'https://github.com/example/repo/releases/tag/1.8.15',
@@ -105,6 +106,12 @@ class FakeGitHub:
                 if any(a['name'] == data['name'] and a['id'] != asset_id for a in self.assets.values()):
                     raise RuntimeError('422 duplicate asset name')
                 self.assets[asset_id].update(data)
+                if self.normalize_rename_metadata:
+                    # GitHub infers MIME from the new extension and normalizes null labels.
+                    self.assets[asset_id].update(
+                        content_type=('application/vnd.android.package-archive'
+                                      if data['name'].endswith('.apk') else 'application/octet-stream'),
+                        label=self.assets[asset_id]['label'] or '')
                 return self.assets[asset_id]
             if method == 'DELETE':
                 del self.assets[asset_id]
@@ -190,6 +197,28 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(self.server.events[i + 1][0], 'GET')
         body_index = next(i for i, event in enumerate(self.server.events) if body_patch(*event))
         self.assertEqual(self.server.events[body_index - 1][0], 'GET')
+
+    def test_rename_mime_and_label_normalization_succeeds(self):
+        self.server.normalize_rename_metadata = True
+        result = self.succeeded()
+        apk = next(a for a in result['assets'] if a['name'] == r.APK_NAME)
+        self.assertEqual(apk['content_type'], 'application/vnd.android.package-archive')
+        self.assertEqual(apk['label'], '')
+
+    def test_rollback_tolerates_rename_mime_and_label_normalization(self):
+        self.server.normalize_rename_metadata = True
+        self.server.once(body_patch)
+        error = self.failed(includes='Both original IDs')
+        self.assertIn('body update not confirmed', error)
+        self.assertEqual(set(self.server.assets), {1, 2, 3})
+        self.assertEqual(self.server.release['body'], self.before['body'])
+        for old in self.before['assets'][:2]:
+            restored = self.server.assets[old['id']]
+            self.assertEqual(restored['name'], old['name'])
+            self.assertEqual(r.asset_signature(restored), r.asset_signature(old))
+            self.assertEqual(restored['label'], '')
+        self.assertEqual(self.server.assets[1]['content_type'],
+                         'application/vnd.android.package-archive')
 
     def test_first_upload_rejected(self):
         self.server.once(write('POST'))

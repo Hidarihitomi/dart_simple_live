@@ -82,8 +82,10 @@ def asset_signature(asset):
             'Missing server SHA-256 digest; refusing an unverifiable replacement')
     require(isinstance(asset.get('size'), int) and asset['size'] >= 0
             and asset.get('state') == 'uploaded', 'Asset is not completely uploaded')
+    # Renames can make GitHub re-infer content_type and normalize label None to ''.
+    # Pin only payload identity; neither presentation field is immutable.
     return {key: asset.get(key) for key in
-            ('id', 'digest', 'size', 'state', 'label', 'content_type', 'created_at')}
+            ('id', 'digest', 'size', 'state', 'created_at')}
 
 
 def release_signature(release):
