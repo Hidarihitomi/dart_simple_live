@@ -104,7 +104,11 @@ jobs:
 
       - name: Build signed ARM64 APK from source
         working-directory: simple_live_app
-        run: flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
+        # Flutter must regenerate the release registrant without dev-only plugins.
+        # --no-pub here would reuse pub-get's integration_test registration.
+        run: |
+          flutter build apk --release --split-per-abi --target-platform android-arm64
+          git diff --exit-code -- pubspec.lock
 
       - name: Verify APK identity, signature, native components and checksums
         run: python3 .github/scripts/android_release.py verify
